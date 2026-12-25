@@ -12,9 +12,9 @@ from flet import (
     Padding, Border, BorderRadius, BorderSide, IconButton, Icons
 )
 from typing import Any, Dict, List, Optional, Callable, Union
-import threading
 import time
 import functools
+from flet_utils import run_later
 from translation import t
 
 class OperationStatus:
@@ -163,7 +163,7 @@ class FeedbackManager:
             self._update_loading_display(self.current_operation, t("loading.cancelled"), 0)
             
             # インジケータを非表示（少し遅延）
-            threading.Timer(1.0, self.hide_loading_indicator).start()
+            run_later(self.page, 1.0, self.hide_loading_indicator)
     
     def _on_toast_close(self, e):
         """トースト通知閉じるボタン押下時の処理"""
@@ -294,7 +294,7 @@ class FeedbackManager:
             )
             
             # 一定時間後にインジケータを非表示
-            threading.Timer(1.0, self.hide_loading_indicator).start()
+            run_later(self.page, 1.0, self.hide_loading_indicator)
             
             # ステータスインジケーターの更新（ステータスバーが削除されたためスキップ）
             pass
@@ -380,7 +380,7 @@ class FeedbackManager:
         toast = self.ui_controls.get("toast_container")
         if toast and isinstance(toast.content, Row):
             # アイコンと文字列を設定
-            toast.content.controls[0].name = icon
+            toast.content.controls[0].icon = icon
             toast.content.controls[0].color = icon_color
             toast.content.controls[1].value = message
             
@@ -395,7 +395,7 @@ class FeedbackManager:
                 if self.page:
                     self.page.update()
             
-            threading.Timer(duration / 1000, hide_toast).start()
+            run_later(self.page, duration / 1000, hide_toast)
     
     def _update_loading_display(self, operation_id: str, message: str, progress: float):
         """

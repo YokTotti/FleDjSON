@@ -8,6 +8,7 @@ FleDjSONのJSONデータ管理を担当する
 import flet as ft
 from flet import Colors
 from typing import Optional, Any, Dict, List, Set, Union, Tuple, Callable
+import asyncio
 import json
 import os
 import copy
@@ -81,7 +82,7 @@ class DataManager:
         print_init("[OK] DataManager initialized with optimizations enabled.")
     
     @performance_log(label="Load JSON File")
-    def load_json_file(self, file_path: str) -> bool:
+    async def load_json_file(self, file_path: str) -> bool:
         """
         JSONファイルを読み込み、解析する
         
@@ -97,8 +98,7 @@ class DataManager:
             # UIの読み込み状態を更新
             self._set_loading_state(True, "JSONファイルを読み込み中...")
             
-            with open(file_path, 'r', encoding='utf-8') as f:
-                data = json.load(f)
+            data = await asyncio.to_thread(self._read_file, file_path)
             
             return self._process_loaded_data(file_path, data)
         except Exception as e:
@@ -113,6 +113,12 @@ class DataManager:
         finally:
             # 最後に読み込み状態を解除
             self._set_loading_state(False)
+    
+    @staticmethod
+    def _read_file(file_path: str) -> Any:
+        """JSONファイルを読み込む。画面の操作を止めないよう、別のスレッドで呼ぶ"""
+        with open(file_path, 'r', encoding='utf-8') as f:
+            return json.load(f)
     
     def _set_loading_state(self, is_loading: bool, message: str = None) -> None:
         """読み込み状態を設定する"""
@@ -1979,39 +1985,6 @@ class DataManager:
             return value
         except (KeyError, TypeError):
             return default
-
-    def on_file_selected(self, e: ft.FilePickerResultEvent):
-        """
-        ファイル選択時の処理
-        
-        Args:
-            e (ft.FilePickerResultEvent): ファイル選択イベント
-        """
-        if not e.files or len(e.files) == 0:
-            logger.error("ファイルが選択されていません")
-            return
-        
-        file_path = e.files[0].path
-        logger.info(f"ファイルが選択されました: {file_path}")
-        
-        # ファイルを読み込み
-        success = self.load_json_file(file_path)
-        
-        if success:
-            logger.info(f"ファイル読み込み成功: {file_path}")
-            
-            # UIManagerによるUI状態更新（データ変更なし）
-            ui_manager = self.app_state.get("ui_manager")
-            if ui_manager:
-                ui_manager.handle_data_change(False)  # 読み込み時はdirty=False
-                
-            # ページ更新（ツリービュー更新は_process_loaded_dataで実行済み）
-            if self.page:
-                self.page.update()
-                
-            logger.debug("ファイル切り替え処理完了: UIとページの更新完了")
-        else:
-            logger.error(f"ファイル読み込み失敗: {file_path}")
 
     def extract_prefix_and_number(self, id_str: str) -> Optional[Tuple[str, int, int]]:
         """文字列IDからプレフィックス、数値、数値部分の桁数を抽出する（utils.pyより移行）"""

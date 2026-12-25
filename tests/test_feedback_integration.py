@@ -1,5 +1,4 @@
 """進捗表示と通知を担当するFeedbackManagerのテスト。"""
-import threading
 from unittest.mock import MagicMock
 
 import flet as ft
@@ -10,16 +9,11 @@ from feedback import FeedbackManager, OperationStatus, with_feedback
 
 
 @pytest.fixture
-def feedback():
-    page = MagicMock(overlay=[])
+def feedback(client):
     app_state = {}
-    app_state["feedback_manager"] = FeedbackManager(app_state, {}, page)
+    app_state["feedback_manager"] = FeedbackManager(app_state, {}, client.page)
+    client.page.update()
     return app_state["feedback_manager"]
-
-
-def run_timer():
-    """最後に予約されたタイマーの処理を、待たずに実行する"""
-    threading.Timer.call_args.args[1]()
 
 
 def toast(feedback):
@@ -33,7 +27,7 @@ def test_controls_are_added_to_the_page(feedback):
     ]
 
 
-def test_operation_progress(feedback):
+def test_operation_progress(client, feedback):
     indicator = feedback.ui_controls["detailed_loading_indicator"]
     feedback.register_operation("load", "読み込み", total_steps=4)
     assert (feedback.operations["load"]["status"], indicator.visible) == (OperationStatus.IDLE, False)
@@ -50,7 +44,7 @@ def test_operation_progress(feedback):
 
     feedback.complete_operation("load")
     assert feedback.operations["load"]["status"] == OperationStatus.SUCCESS
-    run_timer()
+    client.advance(1)
     assert indicator.visible is False
 
 
@@ -67,21 +61,21 @@ def test_failed_operation_shows_toast(feedback):
     assert toast(feedback) == (True, "壊れたファイルです", ft.Colors.ERROR)
 
 
-def test_toast_disappears(feedback):
+def test_toast_disappears(client, feedback):
     feedback.show_success("保存しました")
     assert toast(feedback) == (True, "保存しました", ft.Colors.GREEN)
-    run_timer()
+    client.advance(5)
     assert toast(feedback)[0] is False
 
 
-def test_cancel_button(feedback):
+def test_cancel_button(client, feedback):
     on_cancel = MagicMock()
     feedback.register_operation("load", "読み込み", can_cancel=True, on_cancel=on_cancel)
     feedback.start_operation("load")
     button = feedback.ui_controls["cancel_operation_button"]
     assert button.visible is True
 
-    button.on_click(None)
+    client.fire(button, "click")
     on_cancel.assert_called_once_with()
     assert feedback.operations["load"]["status"] == OperationStatus.CANCELLED
 

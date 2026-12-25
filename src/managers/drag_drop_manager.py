@@ -9,6 +9,7 @@ FleDjSONでのドラッグ＆ドロップ機能を提供する
 import flet as ft
 from flet import Colors
 from typing import Dict, List, Any, Optional, Callable, Tuple, Set, Union
+from flet_utils import is_mounted
 from translation import t
 from notification_system import NotificationSystem
 
@@ -106,10 +107,9 @@ class DragDropManager:
                     target_control.bgcolor = Colors.PRIMARY if is_hovering else None
                     target_control.height = 10 if is_hovering else 5
 
-            if hasattr(target_control, '_page') and target_control._page is not None:
+            # ドロップした後は、ツリーが作り直されて画面に残っていないことがある
+            if is_mounted(target_control):
                 target_control.update()
-            elif e.page is not None:
-                e.page.update()
         except Exception as ex:
             print(f"[WARNING] Warning: Error in on_drag_hover: {ex}")
     
@@ -253,14 +253,15 @@ class DragDropManager:
         else:
             print("[ERROR] Cannot reorder raw_data: DataManager not available.")
     
-    def on_node_drop(self, e: ft.ControlEvent):
+    def on_node_drop(self, e: ft.DragTargetEvent):
         """
         ノードがドロップされたときの処理
         
         Args:
-            e: ドロップイベントのControlEvent
+            e: ドロップイベント
         """
-        dragged_node_id = e.page.get_control(e.src_id).data
+        page = e.page  # ドロップした後はツリーが作り直され、イベントから取得できなくなる
+        dragged_node_id = e.src.data
         target_info = e.control.data
 
         print(f"[MOVE] Node dropped: {dragged_node_id} -> {target_info}")
@@ -270,13 +271,13 @@ class DragDropManager:
         # 自分自身へのドロップを防止
         if dragged_node_id == target_id:
             print("[ERROR] Cannot drop node onto itself.")
-            NotificationSystem(e.page).show_error(t("error.cannot_drop_self"))
+            NotificationSystem(page).show_error(t("error.cannot_drop_self"))
             return
 
         # 子孫へのドロップを防止（循環参照になるため）
         if target_id is not None and self.is_ancestor(dragged_node_id, target_id):
             print(f"[ERROR] Cannot drop node {dragged_node_id} onto its descendant {target_id}.")
-            NotificationSystem(e.page).show_error(t("error.cannot_drop_descendant"))
+            NotificationSystem(page).show_error(t("error.cannot_drop_descendant"))
             return
 
         if self.find_node_parent_and_index(dragged_node_id)[1] is None:
@@ -286,7 +287,7 @@ class DragDropManager:
         # 入力中の変更はキーパスで記録されているため、並びが変わる前に元の場所へ確定する
         form_manager = self.app_state.get("form_manager")
         if form_manager:
-            new_ids = form_manager.apply_pending_edit([dragged_node_id, target_id], e.page)
+            new_ids = form_manager.apply_pending_edit([dragged_node_id, target_id], page)
             if new_ids is None:
                 return
             dragged_node_id, target_id = new_ids
@@ -304,7 +305,7 @@ class DragDropManager:
         if not movable:
             print(f"[ERROR] Cannot move node {dragged_node_id} to {target_info}.")
             self._refresh_after_drop(e)
-            NotificationSystem(e.page).show_error(t("error.cannot_move_here"))
+            NotificationSystem(page).show_error(t("error.cannot_move_here"))
             return
         if nested_view:
             self._refresh_after_drop(e)

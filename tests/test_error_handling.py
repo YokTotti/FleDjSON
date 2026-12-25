@@ -4,9 +4,11 @@ test_error_handling.py
 
 ErrorHandlerとAppErrorの機能をテストします。
 """
+import asyncio
 import pytest
 import os
 import json
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 # テスト対象のモジュールをインポート
@@ -288,6 +290,23 @@ class TestErrorIntegration:
         assert "テストエラー" in handler.error_history[0].message
         assert handler.error_history[0].category == ErrorCategory.DATA_PROCESSING
         assert RecoveryAction.RETRY in handler.error_history[0].recovery_actions
+
+    def test_with_error_handling_decorator_on_async_function(self, sample_app_state, ui_controls):
+        from error_handling import with_error_handling
+        sample_app_state["error_handler"] = handler = ErrorHandler(sample_app_state, ui_controls)
+
+        @with_error_handling(category=ErrorCategory.FILE_IO)
+        async def read(self, fail):
+            await asyncio.sleep(0)
+            if fail:
+                raise ValueError("テストエラー")
+            return "success"
+
+        owner = SimpleNamespace(app_state=sample_app_state)
+        assert asyncio.run(read(owner, False)) == "success"
+        with pytest.raises(ValueError):
+            asyncio.run(read(owner, True))
+        assert [error.category for error in handler.error_history] == [ErrorCategory.FILE_IO]
 
 
 class TestFileOperationErrors:

@@ -61,4 +61,4 @@ def main(page: ft.Page):
 
 if __name__ == "__main__":
     # assetsディレクトリを明示的に指定
-    ft.app(target=main, assets_dir="assets")
+    ft.run(main, assets_dir="assets")

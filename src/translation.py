@@ -87,14 +87,14 @@ class TranslationSystem:
             
             # 編集画面のボタン
             "form.button.add_item": {"ja": "項目を追加", "en": "Add Item"},
-            "form.button.save_changes": {"ja": "変更を保存", "en": "Save Changes"},
+            "form.button.save_changes": {"ja": "変更を反映", "en": "Apply Changes"},
             "form.button.delete_node": {"ja": "ノードを削除", "en": "Delete Node"},
             "form.button.cancel": {"ja": "キャンセル", "en": "Cancel"},
             
             # 通知メッセージ
             "notification.file_loaded": {"ja": "ファイルを読み込みました", "en": "File loaded successfully"},
             "notification.file_saved": {"ja": "ファイルを保存しました", "en": "File saved successfully"},
-            "notification.changes_saved": {"ja": "変更を保存しました", "en": "Changes saved"},
+            "notification.changes_saved": {"ja": "変更を反映しました（ファイルへの保存はCmd+S / Ctrl+S）", "en": "Changes applied (press Cmd+S / Ctrl+S to save the file)"},
             "notification.changes_cancelled": {"ja": "変更をキャンセルしました", "en": "Changes cancelled"},
             "notification.add_mode_started": {"ja": "データ追加モードを開始しました", "en": "Add mode started"},
             "notification.add_mode_ended": {"ja": "データ追加モードを終了しました", "en": "Add mode ended"},
@@ -123,7 +123,7 @@ class TranslationSystem:
             # エラーメッセージ
             "error.file_not_selected": {"ja": "JSONファイルを選択してから新規追加を行ってください", "en": "Please select a JSON file before adding new data"},
             "error.invalid_format": {"ja": "無効な形式 ({type}型)", "en": "Invalid format ({type} type)"},
-            "error.no_changes_to_save": {"ja": "保存する変更がありません", "en": "No changes to save"},
+            "error.no_changes_to_save": {"ja": "反映する変更がありません", "en": "No changes to apply"},
             "error.no_node_selected": {"ja": "エラー: ノードが選択されていません", "en": "Error: No node selected"},
             "error.node_data_not_found": {"ja": "エラー: ノードデータが見つかりません", "en": "Error: Node data not found"},
             "error.id_in_use": {"ja": "エラー: ID '{id}' は既に使用されています", "en": "Error: ID '{id}' is already in use"},
@@ -141,7 +141,7 @@ class TranslationSystem:
             "form.new_node_description": {"ja": "下記フォームに入力して「追加」ボタンをクリックしてください", "en": "Fill out the form below and click the 'Add' button"},
             "form.template_title": {"ja": "新規データ作成 (テンプレート使用)", "en": "Create New Data (Using Template)"},
             "form.template_description": {"ja": "テンプレートに基づいて新しいデータを作成します。必須フィールドと推奨フィールドが事前入力されています。", "en": "Create new data based on template. Required and recommended fields are pre-filled."},
-            "form.save_changes": {"ja": "変更を保存", "en": "Save Changes"},
+            "form.save_changes": {"ja": "変更を反映", "en": "Apply Changes"},
             "form.cancel": {"ja": "取り消し", "en": "Cancel"},
             "form.delete_node": {"ja": "ノードを削除", "en": "Delete Node"},
             
@@ -155,7 +155,7 @@ class TranslationSystem:
             "notification.directory_created": {"ja": "保存先フォルダ '{folder}' を作成しました", "en": "Created destination folder '{folder}'"},
             "notification.backup_created": {"ja": "バックアップファイルを作成しました: {filename}", "en": "Created backup file: {filename}"},
             "notification.file_not_found": {"ja": "ファイル '{filename}' が見つかりません。", "en": "File '{filename}' not found."},
-            "notification.partial_save_warning": {"ja": "一部エラーがありましたが保存しました ({errors})", "en": "Saved with some errors ({errors})"},
+            "notification.partial_save_warning": {"ja": "一部エラーがありましたが反映しました ({errors})", "en": "Applied with some errors ({errors})"},
             "notification.item_added_success": {"ja": "項目を {path} に追加しました (保存が必要です)", "en": "Item added to {path} (save required)"},
             "notification.item_delete_recorded": {"ja": "項目 {index} の削除を記録しました (保存が必要です)", "en": "Recorded deletion of item {index} (save required)"},
             "notification.new_item_added": {"ja": "新しい項目を {path} に追加しました", "en": "New item added to {path}"},

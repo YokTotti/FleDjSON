@@ -6,7 +6,7 @@ FleDjSONのUI関連の操作を担当し、ツリービューやその他のUI�
 生成・更新・管理を行う
 """
 import flet as ft
-from flet import Colors, Draggable, DragTarget, Icons, ControlEvent, Page, Ref, FilePickerResultEvent
+from flet import Colors, Draggable, DragTarget, Icons, ControlEvent, Page, Ref
 from typing import Optional, Dict, List, Any, Union, Tuple, Callable
 import json
 import os
@@ -16,6 +16,7 @@ from optimizations import TreeOptimizer
 from logging_config import get_logger
 from managers.event_aware_manager import EventAwareManager
 from event_hub import EventHub, EventType
+from flet_utils import is_mounted
 from translation import t
 from notification_system import NotificationSystem
 
@@ -125,7 +126,7 @@ class UIManager(EventAwareManager):
         """
         # クリックされたコンテナの親（ExpansionPanel）を取得
         container = e.control
-        if not container or not container.page:
+        if not container or not is_mounted(container):
             return
             
         # コンテナから最も近い ExpansionPanelList を検索
@@ -134,7 +135,7 @@ class UIManager(EventAwareManager):
         panel = None
         
         # 親要素を遡って ExpansionPanel と ExpansionPanelList を見つける
-        while current and current.page:
+        while current and is_mounted(current):
             if isinstance(current, ft.ExpansionPanel):
                 panel = current
             elif isinstance(current, ft.ExpansionPanelList):
@@ -283,7 +284,7 @@ class UIManager(EventAwareManager):
         """
         updated = False
         for item in controls:
-            if hasattr(item, 'data') and item.data == target_id:
+            if isinstance(item, ft.Container) and item.data == target_id:
                 item.bgcolor = ft.Colors.with_opacity(0.05, ft.Colors.PRIMARY) if is_selected else None
                 if isinstance(item.content, ft.Row) and len(item.content.controls) > 2 and isinstance(item.content.controls[2], ft.Text):
                     text_control = item.content.controls[2]
@@ -590,12 +591,13 @@ class UIManager(EventAwareManager):
                             weight=ft.FontWeight.BOLD if self.app_state["selected_node_id"] == node_id else None,
                         ),
                     ],
-                    spacing=5
+                    spacing=5,
+                    # スクロール用のキー。行そのものに付けると、ツリーを作り直した後にFletが行の変更を禁止する
+                    key=ft.ScrollKey(f"tree_node_{node_id}"),
                 ),
-                padding=ft.padding.symmetric(vertical=6, horizontal=10),
+                padding=ft.Padding.symmetric(vertical=6, horizontal=10),
                 border_radius=5,
                 data=node_id,
-                key=f"tree_node_{node_id}",  # スクロール用のキーを追加
                 on_click=self.on_tree_node_select,
                 ink=True,
                 bgcolor=ft.Colors.with_opacity(0.05, ft.Colors.PRIMARY) if self.app_state["selected_node_id"] == node_id else None,
@@ -1002,10 +1004,7 @@ class UIManager(EventAwareManager):
                 else:
                     # 通常の更新処理
                     # リストタイルを構築
-                    list_tiles = self.build_list_tiles(self.app_state["root_ids"], depth=0)
-                    
-                    # 別のスレッドの画面更新が作りかけの一覧を送らないよう、完成した一覧に差し替える
-                    self.ui_controls["tree_view"].controls = list_tiles
+                    self.ui_controls["tree_view"].controls = self.build_list_tiles(self.app_state["root_ids"], depth=0)
                     
                     # UIの表示設定
                     self.ui_controls["tree_view"].visible = True  # 明示的に可視性を設定
@@ -1194,7 +1193,7 @@ class UIManager(EventAwareManager):
                             icon_color=ft.Colors.PRIMARY if has_children else ft.Colors.ON_SURFACE_VARIANT,
                             visible=has_children,  # 子ノードがある場合のみ表示
                             on_click=lambda e, node_id=node_id: self._toggle_node_expansion(e, node_id, tree_optimizer),
-                            style=ft.ButtonStyle(padding=ft.padding.all(0)),  # パディングを小さくして密度を上げる
+                            style=ft.ButtonStyle(padding=ft.Padding.all(0)),  # パディングを小さくして密度を上げる
                             tooltip="展開/折りたたむ"
                         ) if has_children else ft.Icon(
                             icon,
@@ -1208,12 +1207,13 @@ class UIManager(EventAwareManager):
                             weight=ft.FontWeight.BOLD if self.app_state["selected_node_id"] == node_id else None,
                         ),
                     ],
-                    spacing=5
+                    spacing=5,
+                    # スクロール用のキー。行そのものに付けると、ツリーを作り直した後にFletが行の変更を禁止する
+                    key=ft.ScrollKey(f"tree_node_{node_id}"),
                 ),
-                padding=ft.padding.symmetric(vertical=6, horizontal=10),
+                padding=ft.Padding.symmetric(vertical=6, horizontal=10),
                 border_radius=5,
                 data=node_id,
-                key=f"tree_node_{node_id}",  # スクロール用のキー属性を追加
                 on_click=self.on_tree_node_select,
                 ink=True,
                 bgcolor=ft.Colors.with_opacity(0.05, ft.Colors.PRIMARY) if self.app_state["selected_node_id"] == node_id else None,
@@ -1349,49 +1349,10 @@ class UIManager(EventAwareManager):
             logger.error(f"Error collapsing all nodes: {str(e)}")
     
     def ensure_main_content_visible(self):
-        """メインコンテンツエリアの表示状態を確認して設定する"""
-        # UIStateManagerが利用可能な場合は委譲
+        """メインコンテンツエリアが非表示なら表示する"""
         ui_state_manager = self.app_state.get("ui_state_manager")
         if ui_state_manager:
             ui_state_manager.ensure_main_content_visible()
-            return
-            
-        # UIStateManagerがない場合の実装
-        
-        # まず、app_stateの参照を確認
-        if "main_content_area" in self.app_state:
-            # Refオブジェクトとして保存されている場合
-            main_content = self.app_state["main_content_area"]
-            if main_content and hasattr(main_content, 'current'):
-                if main_content.current:
-                    print(f"[OK] main_content_area.current経由でメインコンテンツを表示設定 (ID: {main_content.current.id})")
-                    main_content.current.visible = True
-                    if self.page:
-                        main_content.current.update()
-                    return True
-                else:
-                    print(f"[WARNING] main_content_area.currentがNoneです")
-        
-        # pageからの検索を試みる
-        if self.page:
-            # IDによる検索
-            main_content = self.page.get_control("main_content_area")
-            if main_content:
-                print(f"[OK] ID検索でメインコンテンツを表示設定 (visible: {main_content.visible} -> True)")
-                main_content.visible = True
-                main_content.update()
-                return True
-            
-            # 全コントロールから検索
-            for control in self.page.controls:
-                if isinstance(control, ft.Container) and control.id == "main_content_area":
-                    print(f"[OK] ページ内検索でメインコンテンツを表示設定 (visible: {control.visible} -> True)")
-                    control.visible = True
-                    control.update()
-                    return True
-        
-        print("[WARNING] メインコンテンツエリアが見つかりませんでした")
-        return False
     
     def clear_detail_form(self):
         """詳細フォームの内容をクリアし、ボタンを非表示にする"""
@@ -1426,244 +1387,6 @@ class UIManager(EventAwareManager):
         else:
             print("[WARNING] Detail form column not found, cannot clear.")
     
-    def on_file_selected(self, e: FilePickerResultEvent):
-        """
-        ファイル選択時の処理
-        
-        Args:
-            e: ファイル選択結果イベント
-        """
-        # DataManagerが利用可能な場合はそちらに委譲
-        data_manager = self.app_state.get("data_manager")
-        if data_manager and e.files and len(e.files) > 0:
-            file_path = e.files[0].path
-            data_manager.load_json_file(file_path)
-            return
-            
-        # DataManagerが利用できない場合の内部実装
-        if not e.files or len(e.files) == 0:
-            print("[ERROR] ファイルが選択されませんでした")
-            return
-
-        selected_file = e.files[0]
-        file_path = os.path.abspath(selected_file.path)
-        
-        # ファイルパスを表示
-        selected_file_path_text = self.ui_controls.get("selected_file_path_text")
-        if selected_file_path_text:
-            selected_file_path_text.value = os.path.basename(file_path)
-            selected_file_path_text.tooltip = file_path
-            selected_file_path_text.update()
-        
-        # 右ペインの詳細フォームを初期化（ファイル読み込み時に毎回リセット）
-        detail_form_column = self.ui_controls.get("detail_form_column")
-        if detail_form_column:
-            detail_form_column.controls = [ft.Text(t("ui.select_node"), color=ft.Colors.ON_SURFACE_VARIANT)]
-            detail_form_column.update()
-        
-        try:
-            # JSONファイルを読み込み
-            with open(file_path, 'r', encoding='utf-8') as f:
-                raw_data = json.load(f)
-                
-            if not isinstance(raw_data, list):
-                raw_data = [raw_data]  # 単一オブジェクトの場合はリストに変換
-                
-            # 空のデータの場合はエラーメッセージを表示
-            if len(raw_data) == 0:
-                analysis_summary = self.ui_controls.get("analysis_result_summary_text")
-                if analysis_summary:
-                    analysis_summary.value = "[ERROR] JSONファイルが空です"
-                    analysis_summary.update()
-                
-                main_content_area = self.app_state.get("main_content_area")
-                if main_content_area:
-                    main_content_area.visible = False
-                    main_content_area.update()
-                return
-                
-            # AnalysisManagerが利用可能ならそちらに解析を委譲、なければ直接解析を行う
-            analysis_manager = self.app_state.get("analysis_manager")
-            if analysis_manager:
-                analysis_results = analysis_manager.analyze_json_structure(data=raw_data)
-            else:
-                # 直接analyze_json.pyのインポートを試みる
-                
-                analysis_results = analyze_json_structure(data=raw_data)
-                
-                # フィールドの役割を推測
-                if isinstance(analysis_results, dict) and "field_details" in analysis_results:
-                    field_details = analysis_results["field_details"]
-                    roles = suggest_field_roles(field_details, raw_data)
-                    # 解析結果にsuggested_rolesキーが既にある場合は更新、なければ追加
-                    if "suggested_roles" in analysis_results:
-                        analysis_results["suggested_roles"].update(roles)
-                    else:
-                        analysis_results["suggested_roles"] = roles
-            
-            # ヒューリスティック提案を取得
-            heuristic_suggestions = {
-                "identifier": analysis_results.get("heuristic_suggestions", {}).get("identifier"),
-                "children_link": analysis_results.get("heuristic_suggestions", {}).get("children_link"),
-                "depth": analysis_results.get("heuristic_suggestions", {}).get("depth"),
-                "label": analysis_results.get("heuristic_suggestions", {}).get("label")
-            }
-            
-            # アプリケーション状態を更新
-            self.app_state.update({
-                "file_path": file_path,
-                "raw_data": raw_data,
-                "analysis_results": analysis_results,
-                "id_key": heuristic_suggestions.get("identifier"),
-                "children_key": heuristic_suggestions.get("children_link"),
-                "depth_key": heuristic_suggestions.get("depth"),
-                "label_key": heuristic_suggestions.get("label"),
-                "selected_node_id": None,
-                "edit_buffer": {},
-                "is_dirty": False,
-                "data_map": {},  # 明示的に初期化
-                "children_map": {},  # 明示的に初期化
-                "root_ids": []  # 明示的に初期化
-            })
-            
-            
-            # データマップとツリー構造の構築（DataManagerに委譲できれば）
-            data_manager = self.app_state.get("data_manager")
-            if data_manager:
-                success = data_manager.build_data_map_and_tree()
-            else:
-                # data_handlers.pyの関数を直接使用
-                from src.data_handlers import build_data_map_and_tree
-                success = build_data_map_and_tree()
-            
-            # 解析結果サマリーの更新
-            analysis_summary = self.ui_controls.get("analysis_result_summary_text")
-            if analysis_summary:
-                if not success:
-                    analysis_summary.value = t("error.analysis_structure_failed")
-                else:
-                    field_count = len(analysis_results.get("field_details", []))
-                    analysis_summary.value = (
-                        t("analysis.result_summary").format(
-                            data_count=len(raw_data),
-                            node_count=analysis_results.get('total_nodes', 0),
-                            max_depth=analysis_results.get('max_depth', 0),
-                            field_count=field_count
-                        ) + "\n" +
-                        t("analysis.key_info").format(
-                            id_key=self.app_state['id_key'],
-                            label_key=self.app_state['label_key'],
-                            children_key=self.app_state['children_key']
-                        )
-                    )
-                analysis_summary.update()
-            
-            # 保存ボタンを有効化
-            save_button = self.ui_controls.get("save_button")
-            if save_button:
-                save_button.disabled = False
-                save_button.update()
-            
-            # ツリービューを更新
-            if self.app_state.get("data_map") and self.app_state.get("root_ids"):
-                self.update_tree_view()
-                print(f"[TREE] ツリービューを更新しました（ルートノード数: {len(self.app_state.get('root_ids', []))}）")
-            else:
-                print("[WARNING] データマップまたはルートIDがないため、ツリービューを更新できません")
-                tree_view = self.ui_controls.get("tree_view")
-                if tree_view:
-                    tree_view.controls = [ft.Text(t("ui.tree_display_error"))]
-                    tree_view.update()
-            
-            # メインコンテンツと検索UIを表示
-            self.ensure_main_content_visible()
-            
-            # 検索UIの表示
-            search_ui_container = self.ui_controls.get("search_ui_container")
-            if search_ui_container:
-                search_ui_container.visible = True
-                search_ui_container.update()
-            
-            # 検索インデックスの構築
-            search_manager = self.app_state.get("search_manager")
-            if search_manager:
-                search_manager.build_search_index()
-                
-            # ページ全体を更新
-            if self.page:
-                self.page.update()
-                print("[FILE] ページ全体を更新しました")
-                
-        except json.JSONDecodeError as e:
-            analysis_summary = self.ui_controls.get("analysis_result_summary_text")
-            if analysis_summary:
-                analysis_summary.value = t("error.json_analysis_failed").format(error=str(e))
-                analysis_summary.update()
-        except Exception as e:
-            import traceback
-            analysis_summary = self.ui_controls.get("analysis_result_summary_text")
-            if analysis_summary:
-                analysis_summary.value = t("error.general_error").format(error=str(e))
-                analysis_summary.update()
-            print(f"エラー: {str(e)}")
-            print(traceback.format_exc())
-    
-    def on_save_file_result(self, e: ft.FilePickerResultEvent):
-        """
-        ファイル保存ダイアログの結果を処理する
-        
-        Args:
-            e: ファイル選択結果イベント
-        """
-        # DataManagerに委譲可能かチェック
-        data_manager = self.app_state.get("data_manager")
-        if data_manager and e.path:
-            data_manager.save_json_file(e.path)
-            return
-            
-        # 内部実装（DataManagerが利用できない場合）
-        save_path = e.path
-        if save_path:
-            if self.app_state.get("raw_data") is None:
-                if self.page:
-                    NotificationSystem(self.page).show_warning(t("error.no_data_to_save"))
-                return
-
-            try:
-                with open(save_path, 'w', encoding='utf-8') as f:
-                    json.dump(self.app_state["raw_data"], f, ensure_ascii=False, indent=4)
-                
-                if self.page:
-                    NotificationSystem(self.page).show_success(f"{t('notification.file_save_success')}: {os.path.basename(save_path)}")
-                print(f"[SAVE] File saved successfully: {save_path}")
-            except Exception as ex:
-                error_message = f"{t('notification.file_save_error')}: {ex}"
-                if self.page:
-                    NotificationSystem(self.page).show_error(error_message)
-                print(f"[ERROR] Error saving file: {ex}")
-        else:
-            if self.page:
-                NotificationSystem(self.page).show_info(t("notification.file_save_cancelled"))
-    
-    def trigger_save_as_dialog(self, save_file_picker: ft.FilePicker):
-        """
-        「名前を付けて保存」ダイアログを表示する
-        
-        Args:
-            save_file_picker: ファイル選択ピッカー
-        """
-        if self.app_state.get("raw_data") is None:
-             if self.page:
-                 NotificationSystem(self.page).show_warning(t("error.no_data_to_save"))
-             return
-             
-        suggested_filename = os.path.basename(self.app_state.get("file_path", "")) or "data.json"
-        save_file_picker.save_file(
-            dialog_title=t("dialog.save_as_title"),
-            file_name=suggested_filename,
-            allowed_extensions=["json"]
-        )
-    
     def on_lock_change(self, e: ft.ControlEvent):
         """
         ツリービューのドラッグロック状態を変更する
@@ -1691,11 +1414,10 @@ class UIManager(EventAwareManager):
             try:
                 self.ui_controls["detail_save_button"].disabled = not is_dirty
                 # ページに追加されている場合のみ更新
-                button = self.ui_controls["detail_save_button"]
-                if hasattr(button, '_page') and button._page is not None:
-                    button.update()
+                if is_mounted(self.ui_controls["detail_save_button"]):
+                    self.ui_controls["detail_save_button"].update()
             except Exception as ex:
-                # ElevatedButtonのページ追加前エラーは無視
+                # ボタンのページ追加前エラーは無視
                 if "must be added to the page first" not in str(ex):
                     print(f"[WARNING] detail_save_button.update()エラー: {ex}")
         
@@ -1704,10 +1426,10 @@ class UIManager(EventAwareManager):
             try:
                 self.ui_controls["detail_cancel_button"].disabled = not is_dirty
                 # ページに追加されている場合のみ更新
-                if hasattr(self.ui_controls["detail_cancel_button"], '_page') and self.ui_controls["detail_cancel_button"]._page is not None:
+                if is_mounted(self.ui_controls["detail_cancel_button"]):
                     self.ui_controls["detail_cancel_button"].update()
             except Exception as ex:
-                # ElevatedButtonのページ追加前エラーは無視
+                # ボタンのページ追加前エラーは無視
                 if "must be added to the page first" not in str(ex):
                     print(f"[ERROR] [エラー] detail_cancel_button.update() 失敗: {ex}")
         
@@ -1718,10 +1440,10 @@ class UIManager(EventAwareManager):
                 file_loaded = self.app_state.get("file_path") is not None
                 self.ui_controls["save_button"].disabled = not file_loaded  # ファイル読み込み済みの時に有効
                 # ページに追加されている場合のみ更新
-                if hasattr(self.ui_controls["save_button"], 'page') and self.ui_controls["save_button"].page:
+                if is_mounted(self.ui_controls["save_button"]):
                     self.ui_controls["save_button"].update()
             except Exception as ex:
-                # ElevatedButtonのページ追加前エラーは無視
+                # ボタンのページ追加前エラーは無視
                 if "must be added to the page first" not in str(ex):
                     print(f"[ERROR] [エラー] save_button.update() 失敗: {ex}")
 
@@ -1876,7 +1598,7 @@ class UIManager(EventAwareManager):
                             border_radius=10,
                             padding=20,
                             width=500,
-                            border=ft.border.all(2, ft.Colors.RED_500),
+                            border=ft.Border.all(2, ft.Colors.RED_500),
                             shadow=ft.BoxShadow(
                                 spread_radius=1,
                                 blur_radius=15,
@@ -1905,11 +1627,11 @@ class UIManager(EventAwareManager):
                                         weight=ft.FontWeight.BOLD,
                                         size=14
                                     ),
-                                    margin=ft.margin.only(top=10)
+                                    margin=ft.Margin.only(top=10)
                                 ),
                                 ft.Container(height=30),
                                 ft.Row([
-                                    ft.ElevatedButton(
+                                    ft.Button(
                                         "キャンセル",
                                         color=ft.Colors.BLACK,
                                         bgcolor=ft.Colors.WHITE,
@@ -1918,7 +1640,7 @@ class UIManager(EventAwareManager):
                                         width=140,
                                     ),
                                     ft.Container(width=20),
-                                    ft.ElevatedButton(
+                                    ft.Button(
                                         "保存する",
                                         color=ft.Colors.WHITE,
                                         bgcolor=ft.Colors.RED_600,
@@ -2016,17 +1738,17 @@ class UIManager(EventAwareManager):
         
         theme_menu_items = [
             ft.PopupMenuItem(
-                text="システムテーマ",
+                "システムテーマ",
                 icon=Icons.COMPUTER,
                 on_click=lambda _: handle_theme_change("system")
             ),
             ft.PopupMenuItem(
-                text="ライトテーマ",
+                "ライトテーマ",
                 icon=Icons.LIGHT_MODE,
                 on_click=lambda _: handle_theme_change("light")
             ),
             ft.PopupMenuItem(
-                text="ダークテーマ",
+                "ダークテーマ",
                 icon=Icons.DARK_MODE,
                 on_click=lambda _: handle_theme_change("dark")
             ),

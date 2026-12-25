@@ -52,8 +52,8 @@ def create_proxy_handlers(
         # load_json_fileのプロキシ
         original_load = getattr(manager, "load_json_file", None)
         if original_load and callable(original_load):
-            def load_json_file_proxy(file_path):
-                result = original_load(file_path)
+            async def load_json_file_proxy(file_path):
+                result = await original_load(file_path)
                 event_hub.publish(
                     EventType.DATA_LOADED, 
                     {"file_path": file_path}, 

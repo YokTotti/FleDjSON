@@ -8,18 +8,19 @@ FleDjSONのメインアプリケーションクラス
 import flet as ft
 import platform
 from flet import (
-    AppBar, ElevatedButton, FilePicker, Page, Row, Text, TextField, Theme, ThemeMode, Container,
-    Icons, Colors, Draggable, DragTarget, ControlEvent, Ref, FilePickerResultEvent, Column,
+    AppBar, Button, FilePicker, Page, Row, Text, TextField, Theme, ThemeMode, Container,
+    Icons, Colors, Draggable, DragTarget, ControlEvent, Ref, Column,
     Checkbox, Divider, ScrollMode, MainAxisAlignment, CrossAxisAlignment,
     TextButton, Border, BorderRadius, BorderSide, Alignment, Icon
 )
 from debug_control import print_init
-from typing import Optional, Dict, List, Any, Union, Tuple, Callable
+from flet_utils import close_dialog, is_mounted
+from typing import Optional, Dict, List, Any, Union, Tuple, Callable, Awaitable
+import asyncio
 import os
 import json
 import shutil
 import sys
-import threading
 import time
 from collections import defaultdict
 from enum import Enum
@@ -54,6 +55,17 @@ from error_handling import (
 # NotificationSystemをインポート
 from notification_system import NotificationSystem
 
+# 変更した部品は、それぞれの処理がupdate()で画面に送る。Fletの自動更新は、update()を呼ばない操作
+# （文字の入力など）のたびに画面全体を調べて遅くなるため使わない
+ft.context.disable_auto_update()
+
+# すべてのテーマに共通の指定。Flet 1.xの既定では背景とアイコンに色が付かないため、テーマの色を指定する
+THEME_DEFAULTS = {
+    "use_material3": True,
+    "surfaces": ft.ThemeSurfaces.TONAL,
+    "icon_theme": ft.IconTheme(color=ft.Colors.PRIMARY),
+}
+
 
 class FleDjSONApp:
     """
@@ -68,8 +80,7 @@ class FleDjSONApp:
         ui_controls (Dict): UIコントロールを保持する辞書
         managers (Dict): 各種マネージャーのインスタンスを保持する辞書
         main_content_area (Ref): メインコンテンツエリアの参照
-        file_picker (FilePicker): ファイル選択ダイアログ
-        save_file_picker (FilePicker): ファイル保存ダイアログ
+        file_picker (FilePicker): ファイルの選択と保存先の選択を行うダイアログ
     """
 
     def __init__(self, page: ft.Page):
@@ -87,12 +98,11 @@ class FleDjSONApp:
         # UI参照用のRef
         self.main_content_area = Ref[Container]()
 
-        # ファイルピッカーの初期化
-        self.file_picker = None
-        self.save_file_picker = None
+        # ファイルの選択と保存先の選択に使う
+        self.file_picker = FilePicker()
 
-        # 画面の操作は別々のスレッドで処理されるため、ファイルを開く処理と保存は1つずつ行う
-        self._file_lock = threading.Lock()
+        # ファイルを読み込んでいる間もほかの操作を受け付けるため、開く処理は1つずつ行う
+        self._file_lock = asyncio.Lock()
         self._discard_dialog: Optional[ft.AlertDialog] = None  # 最後に出した、変更を破棄する確認
         self._opening_file = False
 
@@ -120,9 +130,6 @@ class FleDjSONApp:
 
         # グローバル状態の初期化
         self.initialize_app_state()
-
-        # ファイルピッカーの設定
-        self.setup_file_pickers()
 
         # マネージャーの初期化
         self.initialize_managers()
@@ -215,7 +222,7 @@ class FleDjSONApp:
         )
 
         # 保存ボタンを作成
-        save_button = ElevatedButton(
+        save_button = Button(
             t("menu.file.save_as"),
             icon=Icons.SAVE_AS,
             disabled=True
@@ -223,7 +230,7 @@ class FleDjSONApp:
 
         # データ追加ボタンの作成
         add_data_button = TextButton(
-            text=t("button.add"),
+            t("button.add"),
             icon=Icons.ADD_CIRCLE_OUTLINE,
             tooltip=t("tooltip.add_node"),
             data="add_data"
@@ -234,11 +241,11 @@ class FleDjSONApp:
             visible=False,
             data="search_ui_container",
             expand=False,
-            padding=ft.padding.only(top=10),
+            padding=ft.Padding.only(top=10),
         )
 
         # ボタンコントロール
-        detail_save_button = ElevatedButton(
+        detail_save_button = Button(
             t("button.save"),
             icon=Icons.SAVE,
             visible=False,
@@ -252,7 +259,7 @@ class FleDjSONApp:
             disabled=True
         )
 
-        detail_delete_button = ElevatedButton(
+        detail_delete_button = Button(
             t("button.delete"),
             icon=Icons.DELETE,
             visible=False,
@@ -274,26 +281,26 @@ class FleDjSONApp:
             tooltip=t("menu.view.theme"),
             items=[
                 ft.PopupMenuItem(
-                    text=t("theme.system"),
+                    t("theme.system"),
                     icon=Icons.COMPUTER,
                     on_click=lambda _: print("システムテーマがクリックされました！")
                 ),
                 ft.PopupMenuItem(
-                    text=t("theme.light"),
+                    t("theme.light"),
                     icon=Icons.LIGHT_MODE,
                     on_click=lambda _: print("ライトテーマがクリックされました！")
                 ),
                 ft.PopupMenuItem(
-                    text=t("theme.dark"),
+                    t("theme.dark"),
                     icon=Icons.DARK_MODE,
                     on_click=lambda _: print("ダークテーマがクリックされました！")
                 ),
                 ft.PopupMenuItem(
-                    text=t("theme.fledjson"),
+                    t("theme.fledjson"),
                     icon=Icons.DATA_ARRAY,
                     on_click=lambda _: print("FleDjSONテーマがクリックされました！")
                 ),
-                ft.Divider(),  # 区切り線
+                ft.PopupMenuItem(),  # 区切り線
                 ft.PopupMenuItem(
                     content=ft.ListTile(
                         leading=ft.Icon(Icons.LANGUAGE),
@@ -366,14 +373,6 @@ class FleDjSONApp:
 
         # UIコントロールの参照を状態に追加
         self.app_state["ui_controls"] = self.ui_controls
-
-    def setup_file_pickers(self):
-        """ファイルピッカーを設定"""
-        self.file_picker = FilePicker()
-        self.save_file_picker = FilePicker()
-
-        # オーバーレイに追加
-        self.page.overlay.extend([self.file_picker, self.save_file_picker])
 
     def initialize_managers(self):
         """各種マネージャーを初期化する"""
@@ -521,10 +520,6 @@ class FleDjSONApp:
                 theme_button.items[2].on_click = create_handler("dark")
                 theme_button.items[3].on_click = create_handler("fledjson")
 
-        # ファイルピッカーにコールバック設定
-        self.file_picker.on_result = self.on_file_selected
-        self.save_file_picker.on_result = self.on_save_file_result
-        
         # EventHubを設定（既に早期初期化済みの場合はスキップ）
         if "event_hub" not in self.app_state:
             self.setup_event_hub()
@@ -559,7 +554,7 @@ class FleDjSONApp:
         self.page.window.on_event = self.on_window_event
 
         # UI要素のイベントハンドラを設定
-        self.ui_controls["save_button"].on_click = lambda _: self.trigger_save_as_dialog()
+        self.ui_controls["save_button"].on_click = self.trigger_save_as_dialog
         self.ui_controls["add_data_button"].on_click = self.on_add_data_button_click
 
     def build_ui(self):
@@ -592,20 +587,26 @@ class FleDjSONApp:
         
         # 注: 実際のUI構築はrun()メソッドで行う
 
-    def on_file_selected(self, e: FilePickerResultEvent):
-        """ファイル選択ダイアログの結果処理"""
-        if not e.files or len(e.files) == 0:
-            return
+    async def select_file(self, e: Optional[ControlEvent] = None):
+        """開くファイルを選ぶダイアログを表示し、選ばれたファイルを開く"""
+        files = await self.file_picker.pick_files(
+            dialog_title=t("dialog.open_file", "JSONファイルを開く"),
+            file_type=ft.FilePickerFileType.CUSTOM,
+            allowed_extensions=["json"]
+        )
+        if files:
+            await self.on_file_selected(files[0].path)
 
-        file_path = e.files[0].path
+    async def on_file_selected(self, file_path: str):
+        """選ばれたファイルを開く。保存していない変更があれば、破棄してよいか確認する"""
         if self._has_unsaved_changes():
             self._confirm_discard(
                 t("dialog.discard_changes_message"), t("dialog.discard_button"), lambda: self._open_selected_file(file_path)
             )
         else:
-            self._open_selected_file(file_path)
+            await self._open_selected_file(file_path)
 
-    def on_window_event(self, e: ft.WindowEvent):
+    async def on_window_event(self, e: ft.WindowEvent):
         """ウィンドウを閉じる操作をしたとき、保存していない変更があれば確認してから閉じる"""
         if e.type != ft.WindowEventType.CLOSE:
             return
@@ -621,27 +622,28 @@ class FleDjSONApp:
         if unsaved:
             self._confirm_discard(t("dialog.close_with_changes_message"), t("dialog.close_button"), self.page.window.destroy)
         else:
-            self.page.window.destroy()
+            await self.page.window.destroy()
 
     def _has_unsaved_changes(self) -> bool:
         """ファイルに保存していない変更や、入力中の内容があるかどうかを返す"""
-        with self._file_lock:  # 保存中なら、終わってから調べる
-            return bool(
-                self.app_state.get("is_dirty")
-                or self.managers["form_manager"].find_save_problem()
-                or self.managers["data_manager"].has_unsaved_data()
-            )
+        return bool(
+            self.app_state.get("is_dirty")
+            or self.managers["form_manager"].find_save_problem()
+            or self.managers["data_manager"].has_unsaved_data()
+        )
 
-    def _open_selected_file(self, file_path: str):
+    async def _open_selected_file(self, file_path: str):
         """ファイルを開く。開いている間は保存を受け付けない"""
-        with self._file_lock:
+        async with self._file_lock:
             self._opening_file = True
             try:
-                self._open_file(file_path)
+                await self._open_file(file_path)
+            except Exception as ex:
+                print(f"[ERROR] ファイルを開けません: {ex}")  # 画面への通知は_open_fileが済ませている
             finally:
                 self._opening_file = False
 
-    def _confirm_discard(self, message: str, discard_label: str, action: Callable[[], None]):
+    def _confirm_discard(self, message: str, discard_label: str, action: Callable[[], Awaitable[None]]):
         """
         保存していない変更を破棄してよいか確認し、よければactionを実行する
 
@@ -650,29 +652,29 @@ class FleDjSONApp:
             discard_label: 破棄するボタンの文字
             action: 破棄してよいときに行う処理
         """
-        if self._discard_dialog and self._discard_dialog.open:
-            self.page.close(self._discard_dialog)
+        if self._discard_dialog:
+            close_dialog(self._discard_dialog)
 
-        def handle_discard(e):
-            self.page.close(dialog)
-            action()
+        async def handle_discard(e):
+            close_dialog(dialog)
+            await action()
 
         dialog = self._discard_dialog = ft.AlertDialog(
             modal=True,
             title=ft.Text(t("dialog.unsaved_changes")),
             content=ft.Text(message),
             actions=[
-                ft.TextButton(t("dialog.cancel_button"), on_click=lambda e: self.page.close(dialog)),
+                ft.TextButton(t("dialog.cancel_button"), on_click=lambda e: close_dialog(dialog)),
                 ft.TextButton(discard_label, on_click=handle_discard),
             ],
         )
-        self.page.open(dialog)
+        self.page.show_dialog(dialog)
 
     @with_error_handling(
         category=ErrorCategory.FILE_IO, 
         recovery_actions=[RecoveryAction.RETRY, RecoveryAction.CANCEL]
     )
-    def _open_file(self, file_path: str):
+    async def _open_file(self, file_path: str):
         """ファイルを読み込み、画面に表示する"""
         # FeedbackManagerを取得
         feedback_manager = self.managers.get("feedback_manager")
@@ -711,7 +713,7 @@ class FleDjSONApp:
                     feedback_manager.update_operation(operation_id, 30, t("loading.analyzing_file").format(filename=file_name))
                 
                 # 読み込めなかった理由はDataManagerが通知する
-                if not data_manager.load_json_file(file_path):
+                if not await data_manager.load_json_file(file_path):
                     if feedback_manager:
                         feedback_manager.complete_operation(operation_id, status=OperationStatus.ERROR)
                     return
@@ -801,17 +803,10 @@ class FleDjSONApp:
         Returns:
             bool: 保存が成功したかどうか
         """
-        if not self._opening_file:
-            with self._file_lock:
-                if self.app_state.get("current_file") == source:
-                    return save(file_path)
+        if not self._opening_file and self.app_state.get("current_file") == source:
+            return save(file_path)
         NotificationSystem(self.page).show_warning(t("notification.file_save_skipped"))
         return False
-
-    def on_save_file_result(self, e: FilePickerResultEvent):
-        """ファイル保存ダイアログの結果処理"""
-        if e.path:
-            self._save_if_still_open(self.app_state.get("current_file"), self._save_as, e.path)
 
     @with_error_handling(
         category=ErrorCategory.FILE_IO, 
@@ -1043,9 +1038,9 @@ class FleDjSONApp:
             
             raise
 
-    def trigger_save_as_dialog(self):
-        """名前を付けて保存ダイアログを表示"""
-        with self._file_lock:  # ファイルを開いている途中なら、終わるのを待ってその名前を提案する
+    async def trigger_save_as_dialog(self, e: Optional[ControlEvent] = None):
+        """保存先を選ぶダイアログを表示し、選ばれた場所に保存する"""
+        async with self._file_lock:  # ファイルを開いている途中なら、終わるのを待ってその名前を提案する
             raw_data = self.app_state.get("raw_data")
             current_file = self.app_state.get("current_file")
         if raw_data is None:
@@ -1053,11 +1048,17 @@ class FleDjSONApp:
             return
 
         suggested_filename = os.path.basename(current_file or "") or "data.json"
-        self.save_file_picker.save_file(
+        file_path = await self.file_picker.save_file(
             dialog_title=t("dialog.save_as_title"),
             file_name=suggested_filename,
+            file_type=ft.FilePickerFileType.CUSTOM,
             allowed_extensions=["json"]
         )
+        if file_path:
+            try:
+                self._save_if_still_open(current_file, self._save_as, file_path)
+            except Exception as ex:
+                print(f"[ERROR] 保存できません: {ex}")  # 画面への通知は_save_asが済ませている
 
     def on_add_data_button_click(self, e: ControlEvent):
         """データ追加ボタンクリック時の処理"""
@@ -1095,6 +1096,19 @@ class FleDjSONApp:
                             
                             # FormManagerに渡して追加モードのフォームを更新
                             form_manager.update_add_form_with_template(empty_data)
+
+    def on_unhandled_error(self, message: str):
+        """
+        操作の途中で処理されない例外が発生したことを知らせる
+
+        Fletは何もしないと画面全体をエラー表示に替え、保存していない変更を取り出せなくなる。
+        そのため、Fletがエラーを画面に送る処理をこの関数に差し替えて、操作を続けられるようにする。
+
+        Args:
+            message: 1行目が例外の文、2行目以降が発生した場所
+        """
+        print(f"[ERROR] {message}")
+        NotificationSystem(self.page).show_error(t("error.general_error").format(error=message.split("\n")[0]))
 
     def on_page_resize(self, e):
         """ページサイズ変更時のイベントハンドラ"""
@@ -1239,6 +1253,7 @@ class FleDjSONApp:
         
         # 最終的なUI構築
         self.complete_ui_setup()
+        self.page.session.error = self.on_unhandled_error
         print("[OK] FleDjSONApp running.")
 
     def complete_ui_setup(self):
@@ -1280,14 +1295,10 @@ class FleDjSONApp:
             [
                 Row(
                     [
-                        ElevatedButton(
+                        Button(
                             t("button.select_file"),
                             icon=Icons.UPLOAD_FILE,
-                            on_click=lambda _: self.file_picker.pick_files(
-                                dialog_title=t("dialog.open_file", "JSONファイルを開く"),
-                                allow_multiple=False,
-                                allowed_extensions=["json"]
-                            )
+                            on_click=self.select_file
                         ),
                         self.ui_controls["save_button"],
                         self.ui_controls["selected_file_path_text"],
@@ -1336,7 +1347,7 @@ class FleDjSONApp:
         """メインコンテンツエリアを構築"""
         # ロックアイコンを作成
         lock_icon = ft.Icon(
-            name=Icons.LOCK if self.app_state["tree_drag_locked"] else Icons.LOCK_OPEN,
+            Icons.LOCK if self.app_state["tree_drag_locked"] else Icons.LOCK_OPEN,
             size=16,
             tooltip=t("tooltip.lock_on", "ロック中 (移動不可)") if self.app_state["tree_drag_locked"] else t("tooltip.lock_off", "解除中 (移動可能)")
         )
@@ -1347,6 +1358,7 @@ class FleDjSONApp:
             value=self.app_state["tree_drag_locked"],
             tooltip=t("tooltip.move_lock", "ツリーノードのドラッグ＆ドロップによる移動をロック/解除します"),
             data=lock_icon,
+            visual_density=ft.VisualDensity.COMPACT,  # 右の「項目を追加」が詳細欄に重ならない幅にする
             on_change=self.on_lock_change,
         )
         
@@ -1355,6 +1367,7 @@ class FleDjSONApp:
             label=t("checkbox.auto_renumber", "自動連番"),
             value=self.app_state.get("auto_renumber_enabled", True),
             tooltip=t("tooltip.auto_renumber", "ドラッグ＆ドロップ後に兄弟ノードのIDを自動的に連番に整列します"),
+            visual_density=ft.VisualDensity.COMPACT,
             on_change=self.on_auto_renumber_change,
         )
 
@@ -1364,7 +1377,7 @@ class FleDjSONApp:
                 lock_icon,
                 self.lock_checkbox,
                 Icon(
-                    name=Icons.HELP_OUTLINE,
+                    Icons.HELP_OUTLINE,
                     size=16,
                     tooltip="移動ロック: ツリーのドラッグ＆ドロップ機能のオン/オフを切り替えします。\n\nロック中（オン）: ノードの編集が可能\n解除中（オフ）: ノードの移動が可能",
                     color=ft.Colors.ON_SURFACE_VARIANT
@@ -1372,7 +1385,7 @@ class FleDjSONApp:
                 Container(width=20),  # スペーサー
                 self.auto_renumber_checkbox,
                 Icon(
-                    name=Icons.HELP_OUTLINE,
+                    Icons.HELP_OUTLINE,
                     size=16,
                     tooltip="自動連番: ドラッグ＆ドロップ後に兄弟ノードのIDを自動的に連番に整列します。\n\n数値接尾辞を持つIDが自動的に1から順番に振り直されます。",
                     color=ft.Colors.ON_SURFACE_VARIANT
@@ -1450,7 +1463,7 @@ class FleDjSONApp:
     def on_lock_change(self, e: ControlEvent):
         """ツリービューのロック状態変更時の処理"""
         lock_icon = e.control.data
-        lock_icon.name = Icons.LOCK if e.control.value else Icons.LOCK_OPEN
+        lock_icon.icon = Icons.LOCK if e.control.value else Icons.LOCK_OPEN
         lock_icon.tooltip = "ロック中 (移動不可)" if e.control.value else "解除中 (移動可能)"
         lock_icon.update()
 
@@ -1512,7 +1525,7 @@ class FleDjSONApp:
         # 既存のUIを保持しながら更新
         # トップコントロールセクションのテキストを更新
         if "save_button" in self.ui_controls:
-            self.ui_controls["save_button"].text = t("menu.file.save_as")
+            self.ui_controls["save_button"].content = t("menu.file.save_as")
             self.ui_controls["save_button"].update()
         
         # ファイル選択ボタンの更新
@@ -1524,8 +1537,8 @@ class FleDjSONApp:
                     for row_control in control.controls:
                         if isinstance(row_control, ft.Row):
                             for btn in row_control.controls:
-                                if isinstance(btn, ft.ElevatedButton) and hasattr(btn, 'icon') and btn.icon == Icons.UPLOAD_FILE:
-                                    btn.text = t("button.select_file")
+                                if isinstance(btn, ft.Button) and hasattr(btn, 'icon') and btn.icon == Icons.UPLOAD_FILE:
+                                    btn.content = t("button.select_file")
                                     btn.update()
         
         # 全体的なpage.update()で変更を反映
@@ -1563,17 +1576,15 @@ class FleDjSONApp:
                         on_secondary_container="#F0FDF4",  # 薄い緑
                         surface="#1E1B4B",  # 濃い紫（背景）
                         on_surface="#84CC16",  # ライムグリーン（テキスト）
-                        surface_variant="#2E1A47",  # やや明るい紫
+                        surface_container_highest="#2E1A47",  # やや明るい紫
                         on_surface_variant="#A3E635",  # 明るいライムグリーン
-                        background="#0F0E1F",  # より濃い紫（最背面）
-                        on_background="#84CC16",  # ライムグリーン
                         error="#FF6B6B",
                         on_error="#1E1B4B",
                         outline="#8B5CF6",  # 明るい紫（境界線）
                         shadow="#000000",
                         surface_tint="#7C3AED",  # サーフェスのティント色
                     ),
-                    use_material3=True
+                    **THEME_DEFAULTS
                 )
                 
                 # ページの背景色も設定
@@ -1604,7 +1615,7 @@ class FleDjSONApp:
                 search_manager = self.managers.get("search_manager")
                 if search_manager and hasattr(search_manager, 'result_counter') and search_manager.result_counter:
                     search_manager.result_counter.color = "#A3E635"  # 明るいライムグリーン
-                    if search_manager.result_counter.page:
+                    if is_mounted(search_manager.result_counter):
                         search_manager.result_counter.update()
                 
                 # チェックボックスのラベル色を更新
@@ -1616,7 +1627,7 @@ class FleDjSONApp:
                 # 新規追加ボタンの色を更新
                 if "add_data_button" in self.ui_controls:
                     self.ui_controls["add_data_button"].style = ft.ButtonStyle(
-                        color={"": "#84CC16"}  # ライムグリーン
+                        color="#84CC16"  # ライムグリーン
                     )
                 
                 # 現在のフォーム内容をチェックして初期メッセージの色を更新
@@ -1654,7 +1665,7 @@ class FleDjSONApp:
                 search_manager = self.managers.get("search_manager")
                 if search_manager and hasattr(search_manager, 'result_counter') and search_manager.result_counter:
                     search_manager.result_counter.color = None
-                    if search_manager.result_counter.page:
+                    if is_mounted(search_manager.result_counter):
                         search_manager.result_counter.update()
                 
                 # チェックボックスのラベル色をリセット
@@ -1673,16 +1684,16 @@ class FleDjSONApp:
                     if theme_mode == "light":
                         self.page.theme = ft.Theme(
                             color_scheme_seed=ft.Colors.BLUE,
-                            use_material3=True
+                            **THEME_DEFAULTS
                         )
                     else:  # dark
                         self.page.theme = ft.Theme(
                             color_scheme_seed=ft.Colors.INDIGO,
-                            use_material3=True
+                            **THEME_DEFAULTS
                         )
                 else:
                     # システムテーマの場合はデフォルトに戻す
-                    self.page.theme = ft.Theme(use_material3=True)
+                    self.page.theme = ft.Theme(**THEME_DEFAULTS)
             
             self.page.update()
             print(f"[OK] テーマを {theme_mode} に変更しました")
@@ -1709,7 +1720,7 @@ class FleDjSONApp:
         """
         form_manager = self.managers.get("form_manager")
         if form_manager and (self.app_state.get("is_dirty") or form_manager.find_save_problem()):
-            return form_manager.save_changes(SimpleNamespace(page=self.page))
+            return form_manager.save_changes(SimpleNamespace(page=self.page), notify_success=False)
         return True
 
     def _overwrite_file(self, file_path: str) -> bool:
@@ -1785,7 +1796,7 @@ class FleDjSONApp:
                 ),
                 ft.Row([
                     ft.TextButton(t("dialog.cancel_button"), on_click=handle_cancel),
-                    ft.ElevatedButton(
+                    ft.Button(
                         t("dialog.save_button"),
                         on_click=handle_confirm,
                         color=ft.Colors.RED
@@ -1795,7 +1806,7 @@ class FleDjSONApp:
             padding=20,
             bgcolor=ft.Colors.SURFACE,
             border_radius=10,
-            border=ft.border.all(1, ft.Colors.OUTLINE),
+            border=ft.Border.all(1, ft.Colors.OUTLINE),
             width=400,
             height=200,
         )
@@ -1809,7 +1820,7 @@ class FleDjSONApp:
                 ),
                 ft.Container(
                     content=dialog_content,
-                    alignment=ft.alignment.center,
+                    alignment=ft.Alignment.CENTER,
                     expand=True,
                 ),
             ]),
@@ -1858,4 +1869,4 @@ if __name__ == "__main__":
     print("[OK] Environment check passed")
     print("Launching application...\n")
     
-    ft.app(target=main)
+    ft.run(main)
