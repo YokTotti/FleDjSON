@@ -239,6 +239,33 @@ class FormManager(EventAwareManager):
             
         return float('inf')
     
+    def _sorted_edit_keys(self) -> List[str]:
+        """
+        入力中の変更のキーパスを、適用する順に並べて返す
+
+        リスト全体の変更でその項目の変更を上書きしないよう、親を子より先にする。同じ深さでは入力した順にする。
+        """
+        return sorted(
+            self.app_state["edit_buffer"],
+            key=lambda path: (path.count('.') + path.count('['), self._get_parent_order(path), self._get_key_input_order(path)),
+        )
+
+    def _edited_copy(self, node_data: Any) -> Any:
+        """入力中の変更を反映した、ノードの複製を返す"""
+        edited = copy.deepcopy(node_data)
+        for key_path in self._sorted_edit_keys():
+            self.app_state["data_manager"].set_value_by_path(
+                edited, key_path, copy.deepcopy(self.app_state["edit_buffer"][key_path])
+            )
+        return edited
+
+    def _buffer_list(self, key_path: str, items: List[Any]) -> None:
+        """リスト全体の変更をedit_bufferに記録する。itemsには項目ごとの入力中の変更を反映しておくこと"""
+        edit_buffer = self.app_state["edit_buffer"]
+        for path in [path for path in edit_buffer if path.startswith(f"{key_path}[")]:
+            del edit_buffer[path]
+        edit_buffer[key_path] = items
+
     # ----- コールバック設定メソッド -----
     
     def set_on_save_callback(self, callback: Callable[[ft.ControlEvent], None]):
@@ -288,7 +315,7 @@ class FormManager(EventAwareManager):
             print("[WARNING] Warning: detail_form_column is not initialized yet")
             return
             
-        detail_form_column.controls = controls  # いったんクリア
+        detail_form_column.controls = []  # いったんクリア
         
         if selected_node_id is None:
             controls.append(ft.Text(t("ui.select_node")))
@@ -305,48 +332,7 @@ class FormManager(EventAwareManager):
             node_data_to_render = None
             
             if original_node_data:
-                # deepcopyして元のデータを変更しないようにする
-                node_data_to_render = copy.deepcopy(original_node_data)
-                
-                # edit_buffer の内容をマージ
-                if self.app_state.get("edit_buffer"):
-                    print("  Merging edit_buffer into node_data for rendering...")
-                    # キーをソートして適用順序を制御
-                    # 改良版: 階層レベルを考慮しつつ入力順序を優先するソート基準
-                    # 1. ルートレベルのフィールドは入力順序のみでソート
-                    # 2. 子フィールドは親の入力順序を継承しつつ、部分的に階層深さを考慮
-                    
-                    # まず、キーを階層ごとにグループ化
-                    root_keys = [k for k in self.app_state["edit_buffer"].keys() if '.' not in k and '[' not in k]
-                    nested_keys = [k for k in self.app_state["edit_buffer"].keys() if '.' in k or '[' in k]
-                    
-                    # ルートキーは入力順序だけでソート
-                    sorted_root_keys = sorted(root_keys, key=lambda x: self._get_key_input_order(x))
-                    
-                    # ネストされたキーは親の入力順に従ってソートしつつ、同じ親を持つキー同士では階層の浅いものを優先
-                    sorted_nested_keys = sorted(nested_keys, 
-                                      key=lambda x: (self._get_parent_order(x), x.count('.'), self._get_key_input_order(x)))
-                    
-                    # 両方を組み合わせる
-                    sorted_keys = sorted_root_keys + sorted_nested_keys
-                    for key_path in sorted_keys:
-                        # バッファにキーが存在するか再確認
-                        if key_path in self.app_state["edit_buffer"]:
-                            value_to_set = self.app_state["edit_buffer"][key_path]
-                            try:
-                                # DataManagerのメソッドを使用
-                                data_manager = self.app_state.get("data_manager")
-                                if data_manager:
-                                    data_manager.set_value_by_path(node_data_to_render, key_path, value_to_set)
-                                    print(f"    Merged buffer: {key_path} = {repr(value_to_set)}")
-                                else:
-                                    print(f"[ERROR] DataManager not available for set_value_by_path")
-                                    raise RuntimeError("DataManager not initialized")
-                            except Exception as merge_err:
-                                # マージエラーが発生しても、他のフィールドの描画は試みる
-                                print(f"    [WARNING] Error merging buffer key '{key_path}': {merge_err}")
-                        else:
-                            print(f"    [INFO] Skipping merge for key '{key_path}' as it's no longer in buffer.")
+                node_data_to_render = self._edited_copy(original_node_data)
             else:
                 print(f"[WARNING] Node data not found in data_map for ID: {selected_node_id}")
                 
@@ -958,7 +944,7 @@ class FormManager(EventAwareManager):
 
         # コントロールをクリア
         controls = []
-        detail_form_column.controls = controls
+        detail_form_column.controls = []
 
         # 分析結果がない場合は空のフォームを表示
         if not self.app_state.get("analysis_results") or not self.app_state.get("raw_data"):
@@ -1209,11 +1195,12 @@ class FormManager(EventAwareManager):
         
         # 詳細表示エリアをクリア
         detail_form_column = self.ui_controls.get("detail_form_column")
-        detail_form_column.controls.clear()
+        detail_form_column.controls = []
+        form_items = []
         
         # タイトルを追加
         title = ft.Text(t("form.template_title"), size=18, weight="bold")
-        detail_form_column.controls.append(title)
+        form_items.append(title)
         
         # 説明テキストを追加
         description = ft.Text(
@@ -1221,7 +1208,7 @@ class FormManager(EventAwareManager):
             size=14,
             color=Colors.ON_SURFACE_VARIANT
         )
-        detail_form_column.controls.append(description)
+        form_items.append(description)
         
         # テンプレートデータをバッファにコピー
         self.app_state["edit_buffer"] = copy.deepcopy(template_data)
@@ -1278,7 +1265,7 @@ class FormManager(EventAwareManager):
         
         # フォームフィールドを追加
         for control in form_fields:
-            detail_form_column.controls.append(control)
+            form_items.append(control)
             
         # フィールド追加セクション
         add_field_section = ft.Container(
@@ -1306,7 +1293,7 @@ class FormManager(EventAwareManager):
             border=ft.border.all(1, Colors.OUTLINE),
             border_radius=5
         )
-        detail_form_column.controls.append(add_field_section)
+        form_items.append(add_field_section)
         
         # ボタンコンテナの作成
         button_container = ft.Container(
@@ -1330,7 +1317,8 @@ class FormManager(EventAwareManager):
             margin=ft.margin.only(top=20)
         )
         
-        detail_form_column.controls.append(button_container)
+        form_items.append(button_container)
+        detail_form_column.controls = form_items
         detail_form_column.update()
 
         # ui_controlsからdetail_form_columnを取得
@@ -1344,7 +1332,7 @@ class FormManager(EventAwareManager):
 
         # コントロールをクリア
         controls = []
-        detail_form_column.controls = controls
+        detail_form_column.controls = []
 
         # 分析結果がない場合は空のフォームを表示
         if not self.app_state.get("analysis_results") or not self.app_state.get("raw_data"):
@@ -2006,7 +1994,7 @@ class FormManager(EventAwareManager):
 
             # IDの重複チェック(リアルタイム) - オプションでエラー表示
             if new_id_str != current_node_id and new_id_str in self.app_state["data_map"]:
-                control.error_text = t("error.id_already_used")
+                control.error_text = t("error.id_already_used").format(id=new_id_str)
             else:
                 control.error_text = None # エラー解除
             control.update()
@@ -2026,150 +2014,56 @@ class FormManager(EventAwareManager):
             self.update_detail_buttons_state()
             print("[UPDATE] Form state changed to dirty due to ID change")
 
-    def save_changes(self, e: ft.ControlEvent):
+    def find_save_problem(self) -> Optional[str]:
+        """入力中の変更をデータに確定できない理由を返す。確定できる場合はNone"""
+        if self.app_state.get("add_mode"):
+            return t("error.finish_adding_first") if self.app_state.get("is_dirty") else None
+
+        id_key = self.app_state.get("id_key")
+        selected_id = self.app_state.get("selected_node_id")
+        if id_key and id_key in self.app_state["edit_buffer"]:
+            new_id = self.app_state["edit_buffer"][id_key]
+            if new_id is None or not str(new_id).strip():
+                return t("notification.id_field_required").format(field=id_key)
+            if str(new_id) != selected_id and str(new_id) in self.app_state["data_map"]:
+                return t("error.id_already_exists").format(id=new_id)
+
+        # 書きかけのJSONなど、edit_bufferに記録できなかった入力
+        controls = [self.ui_controls.get("detail_form_column")]
+        while controls:
+            control = controls.pop()
+            if isinstance(control, ft.Control):
+                if getattr(control, "error_text", None):
+                    return f"{control.label}: {control.error_text}"
+                controls += [*(getattr(control, "controls", None) or []), getattr(control, "content", None)]
+        return None
+
+    def save_changes(self, e: ft.ControlEvent) -> bool:
         """
         詳細フォームの変更を edit_buffer に基づいて data_map と raw_data に適用する
 
+        適用できない変更があれば何も変えず、理由を通知して入力を残す。
+
         Args:
             e: コントロールイベント
+
+        Returns:
+            bool: 入力中の変更が残っていなければTrue
         """
         print("[SAVE] Saving changes...")
         page = e.page # 通知の表示用に取得
 
-        if not self.app_state.get("is_dirty") or not self.app_state["edit_buffer"]:
+        if not self.find_save_problem() and not (self.app_state.get("is_dirty") and self.app_state["edit_buffer"]):
             print("[INFO] No changes to save.")
             NotificationSystem(page).show_info(t("error.no_changes_to_save"))
-            return
+            return True
 
+        with self._input_lock:
+            applied, update_errors = self.apply_edit_buffer_to_data()
+        if not applied:
+            NotificationSystem(page).show_error(" ".join(update_errors.values()))
+            return False
         current_node_id = self.app_state.get("selected_node_id")
-        if not current_node_id:
-            print("[ERROR] Error: No node selected.")
-            NotificationSystem(page).show_error(t("error.no_node_selected"))
-            return
-
-        node_data = self.app_state["data_map"].get(current_node_id)
-        if node_data is None:
-            print(f"[ERROR] Error: Node data not found for ID: {current_node_id}")
-            NotificationSystem(page).show_error(t("error.node_not_found").format(id=current_node_id))
-            return
-
-        # raw_data 内の対応するオブジェクトへの参照を取得
-        id_key = self.app_state.get("id_key")
-        raw_obj_ref = None
-        if id_key and self.app_state.get("raw_data"):
-            # raw_data がリストであることを確認
-            if isinstance(self.app_state["raw_data"], list):
-                # IDが重複していても別のレコードを書き換えないよう、表示中のレコード自体を優先する
-                raw_obj_ref = next((item for item in self.app_state["raw_data"] if item is node_data), None)
-                if raw_obj_ref is None:
-                    raw_obj_ref = next((item for item in self.app_state["raw_data"] if isinstance(item, dict) and str(item.get(id_key)) == current_node_id), None)
-            elif isinstance(self.app_state["raw_data"], dict) and str(self.app_state["raw_data"].get(id_key)) == current_node_id:
-                # ルートが辞書の場合(非推奨だが考慮)
-                raw_obj_ref = self.app_state["raw_data"]
-
-            if raw_obj_ref is None:
-                print(f"[WARNING] Warning: Corresponding object not found in raw_data for ID: {current_node_id}")
-
-        # ID変更の処理
-        new_id = None
-        original_node_id = current_node_id # ID変更があった場合に古いIDを保持
-        if id_key and id_key in self.app_state["edit_buffer"]:
-            new_id_value = self.app_state["edit_buffer"][id_key]
-            new_id_str = str(new_id_value)
-            if new_id_str != current_node_id:
-                print(f"[UPDATE] ID change requested: '{current_node_id}' -> '{new_id_str}'")
-                if new_id_str in self.app_state["data_map"]:
-                    print(f"[ERROR] Error: New ID '{new_id_str}' already exists.")
-                    NotificationSystem(page).show_error(t("error.id_already_used").format(id=new_id_str))
-                    # ID変更をバッファから削除して処理を続行
-                    del self.app_state["edit_buffer"][id_key]
-                else:
-                    new_id = new_id_str # ID変更を確定
-
-        # edit_buffer の内容を data_map (node_data) と raw_data (raw_obj_ref) に適用
-        print("Applying changes from edit_buffer:")
-        update_errors = {}
-
-        # DataManagerのメソッドを使用
-        data_manager = self.app_state.get("data_manager")
-
-        # edit_buffer のキーをソート
-        # 改良版: 階層レベルを考慮しつつ入力順序を優先するソート基準
-        # 1. ルートレベルのフィールドは入力順序のみでソート
-        # 2. 子フィールドは親の入力順序を継承しつつ、部分的に階層深さを考慮
-        
-        # まず、キーを階層ごとにグループ化
-        root_keys = [k for k in self.app_state["edit_buffer"].keys() if '.' not in k and '[' not in k]
-        nested_keys = [k for k in self.app_state["edit_buffer"].keys() if '.' in k or '[' in k]
-        
-        # ルートキーは入力順序だけでソート
-        sorted_root_keys = sorted(root_keys, key=lambda x: self._get_key_input_order(x))
-        
-        # ネストされたキーは親の入力順に従ってソートしつつ、同じ親を持つキー同士では階層の浅いものを優先
-        sorted_nested_keys = sorted(nested_keys, 
-                          key=lambda x: (self._get_parent_order(x), x.count('.'), self._get_key_input_order(x)))
-        
-        # 両方を組み合わせる
-        sorted_keys = sorted_root_keys + sorted_nested_keys
-
-        for key_path in sorted_keys:
-            value_to_set = self.app_state["edit_buffer"][key_path]
-            # ID自体の更新は data_map キー変更後に行うためスキップ(new_id が設定されている場合)
-            if key_path == id_key and new_id is not None:
-                print(f"  Skipping data_map value update for ID key '{key_path}' for now.")
-                # raw_data の ID はここで更新しておく
-                if raw_obj_ref is not None:
-                    try:
-                        if data_manager:
-                            data_manager.set_value_by_path(raw_obj_ref, key_path, value_to_set)
-                            print(f"    [OK] Successfully set raw_data value for ID key '{key_path}'")
-                    except Exception as err:
-                        print(f"    [ERROR] Error setting raw_data value for ID key '{key_path}': {err}")
-                        update_errors[f"{key_path} (raw_data)"] = str(err)
-                continue
-
-            print(f"  Applying: {key_path} = {repr(value_to_set)} (Type: {type(value_to_set)})")
-            try:
-                # data_map (node_data) を更新
-                if data_manager:
-                    data_manager.set_value_by_path(node_data, key_path, value_to_set)
-                else:
-                    
-                    set_value_by_path(node_data, key_path, value_to_set)
-
-                print(f"    [OK] Successfully set data_map value for {key_path}")
-
-                # raw_data も更新 (参照が存在すれば)
-                if raw_obj_ref is not None:
-                    if data_manager:
-                        data_manager.set_value_by_path(raw_obj_ref, key_path, value_to_set)
-                    else:
-                        
-                        set_value_by_path(raw_obj_ref, key_path, value_to_set)
-
-                    print(f"    [OK] Successfully set raw_data value for {key_path}")
-
-            except (KeyError, IndexError, TypeError, ValueError) as err:
-                print(f"    [ERROR] Error setting value for {key_path}: {err}")
-                update_errors[key_path] = str(err)
-
-        # ID変更があった場合の data_map キー更新処理
-        if new_id is not None:
-            print(f"  Updating data_map key from '{original_node_id}' to '{new_id}'")
-            final_id_value = self.app_state["edit_buffer"].get(id_key, node_data.get(id_key)) # バッファの値優先
-            if data_manager and data_manager.rename_nodes({original_node_id: final_id_value}):
-                print(f"    [OK] data_map key updated.")
-            else:
-                update_errors[f"{id_key} (final)"] = f"{original_node_id} -> {new_id}"
-
-        # 編集で置き換わったデータに、表示用のノードを合わせる
-        if data_manager:
-            data_manager.refresh_view()
-            current_node_id = self.app_state.get("selected_node_id") # 後続処理のために更新
-
-        # 変更フラグとバッファをクリア
-        self.app_state["edit_buffer"].clear()
-        self._set_dirty(False)
 
         # ボタンの状態を更新
         self.update_detail_buttons_state() # is_dirty=False に基づいて更新
@@ -2215,6 +2109,7 @@ class FormManager(EventAwareManager):
             NotificationSystem(page).show_warning(t("notification.partial_save_warning").format(errors=error_keys))
 
         page.update()
+        return True
 
     def apply_edit_buffer_to_data(self) -> tuple[bool, dict]:
         """
@@ -2225,6 +2120,9 @@ class FormManager(EventAwareManager):
         """
         print("[UPDATE] Applying edit_buffer to data...")
         
+        problem = self.find_save_problem()
+        if problem:
+            return False, {"general": problem}
         if not self.app_state.get("edit_buffer"):
             return True, {}
             
@@ -2261,11 +2159,7 @@ class FormManager(EventAwareManager):
             new_id_str = str(new_id_value)
             if new_id_str != current_node_id:
                 print(f"[UPDATE] ID change requested: '{current_node_id}' -> '{new_id_str}'")
-                if new_id_str in self.app_state["data_map"]:
-                    print(f"[ERROR] Error: New ID '{new_id_str}' already exists.")
-                    return False, {id_key: t("error.id_already_exists").format(id=new_id_str)}
-                else:
-                    new_id = new_id_str
+                new_id = new_id_str
                     
         # edit_buffer の内容を適用
         print("Applying changes from edit_buffer:")
@@ -2274,17 +2168,7 @@ class FormManager(EventAwareManager):
         # DataManagerのメソッドを使用
         data_manager = self.app_state.get("data_manager")
         
-        # キーをソート
-        root_keys = [k for k in self.app_state["edit_buffer"].keys() if '.' not in k and '[' not in k]
-        nested_keys = [k for k in self.app_state["edit_buffer"].keys() if '.' in k or '[' in k]
-        
-        sorted_root_keys = sorted(root_keys, key=lambda x: self._get_key_input_order(x))
-        sorted_nested_keys = sorted(nested_keys, 
-                          key=lambda x: (self._get_parent_order(x), x.count('.'), self._get_key_input_order(x)))
-        
-        sorted_keys = sorted_root_keys + sorted_nested_keys
-        
-        for key_path in sorted_keys:
+        for key_path in self._sorted_edit_keys():
             value_to_set = self.app_state["edit_buffer"][key_path]
             # ID自体の更新は data_map キー変更後に行うためスキップ
             if key_path == id_key and new_id is not None:
@@ -2334,6 +2218,9 @@ class FormManager(EventAwareManager):
         # 編集で置き換わったデータに、表示用のノードを合わせる
         if data_manager:
             data_manager.refresh_view()
+            children_key = self.app_state.get("children_key")
+            if children_key and any(path.split("[")[0] == children_key for path in self.app_state["edit_buffer"]):
+                data_manager.refresh_links()
             
         # 変更フラグとバッファをクリア
         self.app_state["edit_buffer"].clear()
@@ -2345,6 +2232,36 @@ class FormManager(EventAwareManager):
         else:
             print(f"[WARNING] Edit buffer applied with {len(update_errors)} errors.")
             return True, update_errors  # 部分的成功
+
+    def apply_pending_edit(self, node_ids: List[Optional[str]], page: ft.Page) -> Optional[List[Optional[str]]]:
+        """
+        ノードの移動や切り替えの前に、詳細フォームで入力中の変更をデータに確定する
+
+        Args:
+            node_ids: これから使うノードのID
+            page: 通知を表示するページ
+
+        Returns:
+            確定後のノードID。確定できない場合や、確定でnode_idsのノードがなくなった場合は理由を通知してNone
+        """
+        if not self.app_state.get("selected_node_id") or not self.app_state.get("edit_buffer"):
+            return node_ids
+
+        nodes = [self.app_state["data_map"].get(node_id) for node_id in node_ids]
+        applied, errors = self.apply_edit_buffer_to_data()
+        if not applied:
+            NotificationSystem(page).show_error(" ".join(errors.values()))
+            return None
+
+        # 確定でIDが変わった場合は、変更後のIDを返す
+        new_ids = {id(node): node_id for node_id, node in self.app_state["data_map"].items()}
+        if any(node is not None and id(node) not in new_ids for node in nodes):
+            # リストの項目の追加や削除で作り直されたノードは、同じIDでも別の項目を指すことがある
+            self.app_state["ui_manager"].update_tree_view()
+            self.update_detail_form(self.app_state.get("selected_node_id"))
+            NotificationSystem(page).show_warning(t("notification.tree_changed_retry"))
+            return None
+        return [new_ids.get(id(node), node_id) for node_id, node in zip(node_ids, nodes)]
 
     def cancel_changes(self, e: ft.ControlEvent):
         """
@@ -2397,20 +2314,9 @@ class FormManager(EventAwareManager):
             return
 
         try:
-            # 現在のリストの値を取得 (edit_buffer にあればそちらを優先)
-            target_list = self.app_state["edit_buffer"].get(key_path)
-
-            # DataManagerのメソッドを使用
+            # 入力中の変更を反映したリストを取得
             data_manager = self.app_state.get("data_manager")
-            if target_list is None:
-                if data_manager and hasattr(data_manager, "get_value_by_path"):
-                    target_list = data_manager.get_value_by_path(node_data, key_path)
-                else:
-                    # フォールバック
-                    
-                    target_list = get_value_by_path(node_data, key_path)
-            else:
-                print(f"  Using list from edit_buffer for {key_path}")
+            target_list = data_manager.get_value_by_path(self._edited_copy(node_data), key_path)
 
             # 取得したものがリストであることを確認
             if not isinstance(target_list, list):
@@ -2466,16 +2372,8 @@ class FormManager(EventAwareManager):
                     new_item = get_default_value_for_list_item(target_list)
                 print(f"  List was empty, using default value for new item: {new_item}")
 
-            new_index = len(target_list)
-
-            # 新しいリストを作成して項目を追加
-            # target_list は参照の場合があるのでコピーしてから追加
-            new_list = list(target_list)
-            new_list.append(new_item)
-
-            # edit_buffer にリスト全体の変更として記録
-            self.app_state["edit_buffer"][key_path] = new_list
-            print(f"  Buffered list change for {key_path}: {len(new_list)} items. Added: {repr(new_item)}")
+            self._buffer_list(key_path, [*target_list, new_item])
+            print(f"  Buffered list change for {key_path}. Added: {repr(new_item)}")
 
             self._set_dirty(True)
 
@@ -2516,37 +2414,12 @@ class FormManager(EventAwareManager):
             return
 
         try:
-            # 現在のリストの値を取得 (edit_buffer にあればそちらを優先)
-            target_list = self.app_state["edit_buffer"].get(key_path)
-
-            data_manager = self.app_state.get("data_manager")
-            if target_list is None:
-                if data_manager and hasattr(data_manager, "get_value_by_path"):
-                    target_list = data_manager.get_value_by_path(node_data, key_path)
-                else:
-                    # フォールバック
-                    
-                    target_list = get_value_by_path(node_data, key_path)
-            else:
-                print(f"  Using list from edit_buffer for {key_path}")
+            # 入力中の変更を反映したリストを取得
+            target_list = self.app_state["data_manager"].get_value_by_path(self._edited_copy(node_data), key_path)
 
             if isinstance(target_list, list) and 0 <= index < len(target_list):
-                # 新しいリストを作成して項目を削除
-                new_list = [item for i, item in enumerate(target_list) if i != index]
-
-                # edit_buffer にリスト全体の変更として記録
-                self.app_state["edit_buffer"][key_path] = new_list
-                print(f"  Buffered list change for {key_path}: {len(new_list)} items")
-
-                # 関連するバッファエントリの削除(例: list[index].field)
-                prefix_to_remove = f"{key_path}[{index}]"
-                keys_to_remove = [k for k in self.app_state["edit_buffer"] if k.startswith(prefix_to_remove)]
-                if keys_to_remove:
-                    print(f"  Removing related buffer entries: {keys_to_remove}")
-                    for k in keys_to_remove:
-                        # 削除対象のキーが存在するか確認してから削除
-                        if k in self.app_state["edit_buffer"]:
-                            del self.app_state["edit_buffer"][k]
+                self._buffer_list(key_path, target_list[:index] + target_list[index + 1:])
+                print(f"  Buffered list change for {key_path}")
 
                 if not self.app_state.get("is_dirty"):
                     self._set_dirty(True)

@@ -408,6 +408,27 @@ class UIStateManager:
     
     # ----- ノード選択状態とハイライト制御 -----
     
+    def keep_pending_edit(self, node_id: Optional[str] = None) -> Tuple[Optional[str], bool]:
+        """
+        別のノードや追加フォームを開く前に、開いているノードの入力内容をデータに確定する
+
+        Args:
+            node_id: 次に開くノードのID
+
+        Returns:
+            (確定後のnode_id, 確定できたかどうか)。確定できない場合は理由を通知する
+        """
+        form_manager = self.app_state.get("form_manager")
+        if not form_manager or not self.is_edit_mode():
+            return node_id, True
+        new_ids = form_manager.apply_pending_edit([node_id], self.page)
+        if new_ids is None:
+            return node_id, False
+        ui_manager = self.app_state.get("ui_manager")
+        if ui_manager:
+            ui_manager.update_tree_view()
+        return new_ids[0], True
+
     def select_node(self, node_id: str, bypass_lock: bool = False):
         """
         ノードを選択してUIを更新
@@ -430,6 +451,13 @@ class UIStateManager:
             print("[USER] UIStateManager: 同じノードが選択されたため処理をスキップ")
             return
 
+        # 入力中の変更を確定してから、別のノードに切り替える
+        edited = self.is_edit_mode() and not self.is_add_mode()
+        if edited:
+            node_id, kept = self.keep_pending_edit(node_id)
+            if not kept:
+                return
+
         # 追加モードの場合はキャンセル
         if self.is_add_mode():
             print("[UPDATE] UIStateManager: 追加モードを終了してノード選択に切り替え")
@@ -438,10 +466,7 @@ class UIStateManager:
             if "removed_fields" in self.app_state:
                 self.app_state["removed_fields"].clear()
 
-        # 編集中の変更があれば破棄
-        if self.is_edit_mode():
-            print("[WARNING] UIStateManager: 未保存の変更を破棄")
-            self.set_edit_mode(False)
+        self.set_edit_mode(False)
         # 前のノードの入力内容を次のノードに持ち込まない
         self.app_state["edit_buffer"].clear()
 
@@ -486,6 +511,11 @@ class UIStateManager:
 
         # UIを更新(フォームの更新などが実行される)
         self.refresh_ui()
+
+        # 確定した内容で検索できるようにする。検索結果の位置が新しい選択に合うよう、選択の後に行う
+        search_manager = self.app_state.get("search_manager")
+        if edited and search_manager:
+            search_manager.update_search_index()
 
         print(f"[OK] UIStateManager: ノード選択完了 - {node_id}")
     

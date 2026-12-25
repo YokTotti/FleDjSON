@@ -965,7 +965,6 @@ class UIManager(EventAwareManager):
             # ツリービューが存在するか確認
             tree_view = self.ui_controls.get("tree_view")
             if tree_view:
-                tree_view.controls.clear()  # 既存のコントロールをクリア
                 tree_view.controls = [ft.Text(t("ui.no_data_loaded"))]
                 tree_view.update()
             return
@@ -1005,10 +1004,8 @@ class UIManager(EventAwareManager):
                     # リストタイルを構築
                     list_tiles = self.build_list_tiles(self.app_state["root_ids"], depth=0)
                     
-                    # ツリービューのコントロールを明示的にクリアしてから設定
-                    self.ui_controls["tree_view"].controls.clear()
-                    for i, tile in enumerate(list_tiles):
-                        self.ui_controls["tree_view"].controls.append(tile)
+                    # 別のスレッドの画面更新が作りかけの一覧を送らないよう、完成した一覧に差し替える
+                    self.ui_controls["tree_view"].controls = list_tiles
                     
                     # UIの表示設定
                     self.ui_controls["tree_view"].visible = True  # 明示的に可視性を設定
@@ -1103,9 +1100,7 @@ class UIManager(EventAwareManager):
             # ツリービューを更新
             tree_view = self.ui_controls.get("tree_view")
             if tree_view:
-                tree_view.controls.clear()
-                for tile in optimized_tiles:
-                    tree_view.controls.append(tile)
+                tree_view.controls = optimized_tiles
                 
                 tree_view.visible = True
                 tree_view.height = None
