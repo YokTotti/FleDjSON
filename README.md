@@ -99,7 +99,7 @@ flet run src/main.py
 
 ## アーキテクチャ概要
 
-FleDjSONは、マネージャーベースのアーキテクチャを採用しています。13個の専門マネージャークラスに機能が分割されており、それぞれが特定の責務を担当しています：
+FleDjSONは、マネージャーベースのアーキテクチャを採用しています。11個の専門マネージャークラスに機能が分割されており、それぞれが特定の責務を担当しています：
 
 ### コアマネージャー
 
@@ -121,7 +121,7 @@ FleDjSONは、マネージャーベースのアーキテクチャを採用して
 ### サポートシステム
 
 - **EventHub**: 57種類のイベント型による非同期通信
-- **NotificationSystem**: macOS対応の代替通知システム
+- **NotificationSystem**: 画面に数秒間表示する通知
 - **FeedbackManager**: 進捗表示とユーザーフィードバック
 - **ErrorHandler**: 統合エラー処理と回復機能
 - **LoggingConfig**: DEBUG_MODE連動の統合ログシステム
@@ -234,7 +234,7 @@ FleDjSON/
 │   ├── assets/                 # アプリケーションリソース
 │   │   ├── icon.png            # アプリケーションアイコン
 │   │   └── icon_windows.ico    # Windows用アイコン
-│   ├── managers/               # 13個のマネージャークラス
+│   ├── managers/               # 11個のマネージャークラスと基底クラス
 │   │   ├── __init__.py
 │   │   ├── analysis_manager.py # JSON構造分析
 │   │   ├── copy_manager.py     # 安全なコピー機能
@@ -251,7 +251,7 @@ FleDjSON/
 │   ├── storage/                # データ保存領域
 │   │   └── data/
 │   │       └── settings.json   # アプリケーション設定
-│   ├── notification_system.py  # 代替通知システム
+│   ├── notification_system.py  # 通知システム
 │   ├── event_hub.py            # イベント通知システム
 │   ├── event_integration.py    # イベント統合
 │   ├── error_handling.py       # エラー処理

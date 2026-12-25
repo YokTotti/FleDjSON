@@ -14,7 +14,8 @@ import os
 from enum import Enum, auto
 from typing import Dict, Any, Optional, Callable, List, Tuple, Union, Set
 import flet as ft
-from flet import Colors, Text
+
+from notification_system import NotificationSystem
 
 # FeedbackManagerとEventHubの循環インポートを避けるため必要な場合にだけインポート
 # from src.feedback import FeedbackManager 
@@ -364,31 +365,14 @@ class ErrorHandler:
             self.feedback_manager.error_operation(operation_id, message)
             return
         
-        # FeedbackManagerが利用できない場合はSnackBarを使用
-        if self.page:
-            # 重大度に応じた色を設定
-            color_map = {
-                ErrorSeverity.DEBUG: Colors.BLUE,
-                ErrorSeverity.INFO: Colors.BLUE_GREY,
-                ErrorSeverity.WARNING: Colors.ORANGE,
-                ErrorSeverity.ERROR: Colors.RED,
-                ErrorSeverity.CRITICAL: Colors.RED_900,
-            }
-            bg_color = color_map.get(error.severity, Colors.RED)
-            
-            # 回復アクションがある場合はボタンを表示
-            action_text = "OK"
-            if error.recovery_actions and RecoveryAction.RETRY in error.recovery_actions:
-                action_text = "再試行"
-            
-            # スナックバーを表示
-            self.page.snack_bar = ft.SnackBar(
-                content=Text(error.message),
-                action=action_text,
-                bgcolor=bg_color,
-                open=True
-            )
-            self.page.update()
+        # 操作に結び付かないエラーは、重大度に応じた通知で表示
+        notifications = NotificationSystem(self.page)
+        if error.severity in (ErrorSeverity.DEBUG, ErrorSeverity.INFO):
+            notifications.show_info(error.message)
+        elif error.severity == ErrorSeverity.WARNING:
+            notifications.show_warning(error.message)
+        else:
+            notifications.show_error(error.message)
     
     def register_recovery_callback(self, action: RecoveryAction, callback: Callable):
         """回復アクションのコールバックを登録します。
@@ -489,6 +473,10 @@ def with_error_handling(
                 # 元の関数を実行
                 return func(*args, **kwargs)
             except Exception as e:
+                # 関数の中で処理済みのエラーは、二重に記録・表示しない
+                if any(e in (error, error.original_exception) for error in error_handler.error_history[-1:]):
+                    raise
+                
                 # エラーコンテキストを収集
                 context = {
                     "function": func.__name__,

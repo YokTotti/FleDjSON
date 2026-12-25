@@ -17,6 +17,7 @@ from logging_config import get_logger
 from managers.event_aware_manager import EventAwareManager
 from event_hub import EventHub, EventType
 from translation import t
+from notification_system import NotificationSystem
 
 # ロガーの取得
 logger = get_logger(__name__)
@@ -365,11 +366,7 @@ class UIManager(EventAwareManager):
         if not self.app_state["tree_drag_locked"]:
             logger.debug("Edit not allowed - tree is in move mode")
             if not isinstance(e, str) and hasattr(e, 'page'):
-                e.page.snack_bar = ft.SnackBar(
-                    content=ft.Text(t("ui.move_mode_warning")),
-                    action="OK"
-                )
-                e.page.update()
+                NotificationSystem(e.page).show_warning(t("ui.move_mode_warning"))
             return
 
         if self.app_state.get("selected_node_id") == selected_node_id:
@@ -482,12 +479,7 @@ class UIManager(EventAwareManager):
         # DragDropManagerが初期化されていない場合は警告メッセージのみ表示
         logger.warning("DragDropManager not initialized. Node drop event ignored.")
         if hasattr(e, 'page') and e.page:
-            e.page.snack_bar = ft.SnackBar(
-                content=ft.Text(t("ui.drag_drop_unavailable")),
-                action="OK"
-            )
-            e.page.snack_bar.open = True
-            e.page.update()
+            NotificationSystem(e.page).show_warning(t("ui.drag_drop_unavailable"))
     
     def build_list_tiles(self, node_ids: List[str], depth: int = 0, inner_depth: int = 0) -> List[ft.Control]:
         """
@@ -1639,11 +1631,7 @@ class UIManager(EventAwareManager):
         if save_path:
             if self.app_state.get("raw_data") is None:
                 if self.page:
-                    self.page.snack_bar = ft.SnackBar(
-                        content=ft.Text(t("error.no_data_to_save")),
-                        open=True
-                    )
-                    self.page.update()
+                    NotificationSystem(self.page).show_warning(t("error.no_data_to_save"))
                 return
 
             try:
@@ -1651,30 +1639,16 @@ class UIManager(EventAwareManager):
                     json.dump(self.app_state["raw_data"], f, ensure_ascii=False, indent=4)
                 
                 if self.page:
-                    self.page.snack_bar = ft.SnackBar(
-                        content=ft.Text(f"{t('notification.file_save_success')}: {os.path.basename(save_path)}"),
-                        open=True,
-                        bgcolor=ft.Colors.GREEN_ACCENT_700
-                    )
-                    self.page.update()
+                    NotificationSystem(self.page).show_success(f"{t('notification.file_save_success')}: {os.path.basename(save_path)}")
                 print(f"[SAVE] File saved successfully: {save_path}")
             except Exception as ex:
                 error_message = f"{t('notification.file_save_error')}: {ex}"
                 if self.page:
-                    self.page.snack_bar = ft.SnackBar(
-                        content=ft.Text(error_message),
-                        open=True,
-                        bgcolor=ft.Colors.RED_ACCENT_700
-                    )
-                    self.page.update()
+                    NotificationSystem(self.page).show_error(error_message)
                 print(f"[ERROR] Error saving file: {ex}")
         else:
             if self.page:
-                self.page.snack_bar = ft.SnackBar(
-                    content=ft.Text(t("notification.file_save_cancelled")),
-                    open=True
-                )
-                self.page.update()
+                NotificationSystem(self.page).show_info(t("notification.file_save_cancelled"))
     
     def trigger_save_as_dialog(self, save_file_picker: ft.FilePicker):
         """
@@ -1685,11 +1659,7 @@ class UIManager(EventAwareManager):
         """
         if self.app_state.get("raw_data") is None:
              if self.page:
-                 self.page.snack_bar = ft.SnackBar(
-                     content=ft.Text(t("error.no_data_to_save")),
-                     open=True
-                 )
-                 self.page.update()
+                 NotificationSystem(self.page).show_warning(t("error.no_data_to_save"))
              return
              
         suggested_filename = os.path.basename(self.app_state.get("file_path", "")) or "data.json"
@@ -1771,20 +1741,7 @@ class UIManager(EventAwareManager):
                     logger.error(f"Failed to apply edit buffer: {errors}")
                     if self.page:
                         error_msg = errors.get("general", "編集内容の適用に失敗しました")
-                        # 代替通知システムを使用
-                        try:
-                            from notification_system import NotificationSystem
-                            notification_system = NotificationSystem(self.page)
-                            notification_system.show_error(error_msg)
-                        except Exception as e:
-                            # フォールバック: 従来のSnackBar
-                            self.page.snack_bar = ft.SnackBar(
-                                content=ft.Text(error_msg),
-                                open=True,
-                                duration=3000,
-                                bgcolor=ft.Colors.RED
-                            )
-                            self.page.update()
+                        NotificationSystem(self.page).show_error(error_msg)
                     return False
                 elif errors:
                     logger.warning(f"Edit buffer applied with warnings: {errors}")
@@ -1798,48 +1755,12 @@ class UIManager(EventAwareManager):
                     self.update_ui_save_state()
                     print(f"[OK] ファイルが保存されました: {file_path}")
                     if self.page:
-                        # 代替通知システムを使用
-                        try:
-                            from notification_system import NotificationSystem
-                            notification_system = NotificationSystem(self.page)
-                            notification_system.show_save_success(os.path.basename(file_path))
-                        except Exception as e:
-                            # フォールバック: 従来のSnackBar
-                            print(f"代替通知システムエラー: {e}")
-                            try:
-                                self.page.snack_bar = ft.SnackBar(
-                                    content=ft.Text(f"[OK] {t('notification.file_save_success')}: {os.path.basename(file_path)}"),
-                                    open=True,
-                                    duration=3000,
-                                    bgcolor=ft.Colors.GREEN_700
-                                )
-                                self.page.update()
-                                print("[OK] フォールバック：従来スナックバーを表示")
-                            except:
-                                print("[WARNING] 全ての通知方法が失敗しました")
+                        NotificationSystem(self.page).show_save_success(os.path.basename(file_path))
                     return True
                 else:
                     logger.error(f"ファイル保存に失敗しました: {file_path}")
                     if self.page:
-                        # 代替通知システムを使用
-                        try:
-                            from notification_system import NotificationSystem
-                            notification_system = NotificationSystem(self.page)
-                            notification_system.show_save_error(t("notification.file_save_failed_detail").format(filename=os.path.basename(file_path)))
-                        except Exception as e:
-                            # フォールバック: 従来のSnackBar
-                            print(f"代替通知システムエラー: {e}")
-                            try:
-                                self.page.snack_bar = ft.SnackBar(
-                                    content=ft.Text(f"{t('error.save_failed')}: {os.path.basename(file_path)}"),
-                                    open=True,
-                                    duration=3000,
-                                    bgcolor=ft.Colors.RED
-                                )
-                                self.page.update()
-                                print("[OK] フォールバック：従来スナックバーを表示")
-                            except:
-                                print("[WARNING] 全ての通知方法が失敗しました")
+                        NotificationSystem(self.page).show_save_error(t("notification.file_save_failed_detail").format(filename=os.path.basename(file_path)))
                     return False
             else:
                 logger.error("DataManager not available for save")
@@ -2045,13 +1966,7 @@ class UIManager(EventAwareManager):
                 logger.error(f"Failed to apply edit buffer: {errors}")
                 if self.page:
                     error_msg = errors.get("general", "編集内容の適用に失敗しました")
-                    self.page.snack_bar = ft.SnackBar(
-                        content=ft.Text(error_msg),
-                        open=True,
-                        duration=3000,
-                        bgcolor=ft.Colors.RED
-                    )
-                    self.page.update()
+                    NotificationSystem(self.page).show_error(error_msg)
                 return
             elif errors:
                 logger.warning(f"Edit buffer applied with warnings: {errors}")
@@ -2072,26 +1987,9 @@ class UIManager(EventAwareManager):
                 except Exception as tree_ex:
                     logger.warning(f"ツリービュー更新エラー: {tree_ex}")
                 
-                # 代替通知システムで成功を通知（一貫性のため）
+                # 成功を通知
                 if self.page:
-                    try:
-                        from notification_system import NotificationSystem
-                        notification_system = NotificationSystem(self.page)
-                        notification_system.show_save_success(os.path.basename(file_path))
-                    except Exception as e:
-                        # フォールバック: 従来のSnackBar
-                        print(f"代替通知システムエラー: {e}")
-                        try:
-                            self.page.snack_bar = ft.SnackBar(
-                                content=ft.Text(f"{t('notification.file_save_success')}: {os.path.basename(file_path)}"),
-                                open=True,
-                                bgcolor=ft.Colors.GREEN_700,
-                                duration=3000
-                            )
-                            self.page.update()
-                            print("[OK] フォールバック：従来スナックバーを表示")
-                        except:
-                            print("[WARNING] 全ての通知方法が失敗しました")
+                    NotificationSystem(self.page).show_save_success(os.path.basename(file_path))
                 logger.info(f"ファイル保存完了: {file_path}")
             else:
                 logger.error(f"ファイル保存失敗: {file_path}")

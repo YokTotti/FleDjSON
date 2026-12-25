@@ -11,13 +11,14 @@ from flet import (
     AppBar, ElevatedButton, FilePicker, Page, Row, Text, TextField, Theme, ThemeMode, Container,
     Icons, Colors, Draggable, DragTarget, ControlEvent, Ref, FilePickerResultEvent, Column,
     Checkbox, Divider, ScrollMode, MainAxisAlignment, CrossAxisAlignment,
-    TextButton, SnackBar, Border, BorderRadius, BorderSide, Alignment, Icon
+    TextButton, Border, BorderRadius, BorderSide, Alignment, Icon
 )
 from debug_control import print_init
 from typing import Optional, Dict, List, Any, Union, Tuple, Callable
 import os
 import json
 import sys
+import threading
 import time
 from collections import defaultdict
 from enum import Enum
@@ -40,7 +41,7 @@ from event_integration import setup_event_integration
 from json_template import JSONTemplate, create_json_template, FieldType, FieldRole
 
 # フィードバックマネージャをインポート
-from feedback import create_feedback_manager, with_feedback
+from feedback import OperationStatus, create_feedback_manager, with_feedback
 
 # エラーハンドラーをインポート
 from error_handling import (
@@ -87,6 +88,10 @@ class FleDjSONApp:
         # ファイルピッカーの初期化
         self.file_picker = None
         self.save_file_picker = None
+
+        # 画面の操作は別々のスレッドで処理されるため、ファイルを開く処理と保存は1つずつ行う
+        self._file_lock = threading.Lock()
+        self._opening_file = False
 
         # ページの基本設定
         self.setup_page()
@@ -575,23 +580,34 @@ class FleDjSONApp:
         # オーバーレイにローディングインジケータを追加
         self.page.overlay.append(loading_indicator)
         
+        # 通知が読み込み中の表示に隠れないように、最後に追加する
+        self.app_state["notification_system"].prepare()
+        
         # 注: 実際のUI構築はrun()メソッドで行う
 
-    @with_error_handling(
-        category=ErrorCategory.FILE_IO, 
-        recovery_actions=[RecoveryAction.RETRY, RecoveryAction.CANCEL]
-    )
     def on_file_selected(self, e: FilePickerResultEvent):
         """ファイル選択ダイアログの結果処理"""
         if not e.files or len(e.files) == 0:
             return
 
+        with self._file_lock:
+            self._opening_file = True
+            try:
+                self._open_file(e.files[0].path)
+            finally:
+                self._opening_file = False
+
+    @with_error_handling(
+        category=ErrorCategory.FILE_IO, 
+        recovery_actions=[RecoveryAction.RETRY, RecoveryAction.CANCEL]
+    )
+    def _open_file(self, file_path: str):
+        """ファイルを読み込み、画面に表示する"""
         # FeedbackManagerを取得
         feedback_manager = self.managers.get("feedback_manager")
         # ErrorHandlerを取得
         error_handler = self.managers.get("error_handler")
         
-        file_path = e.files[0].path
         file_name = os.path.basename(file_path)
         
         # 操作を登録して開始
@@ -623,35 +639,11 @@ class FleDjSONApp:
                 if feedback_manager:
                     feedback_manager.update_operation(operation_id, 30, t("loading.analyzing_file").format(filename=file_name))
                 
-                try:
-                    data_manager.load_json_file(file_path)
-                except json.JSONDecodeError as json_err:
-                    # JSONパースエラーを詳細情報付きで処理
-                    error_message = t("error.json_parse_failed").format(error=str(json_err))
-                    line_col = t("error.json_parse_location").format(line=json_err.lineno, col=json_err.colno)
-                    
-                    # EventHub経由でエラーを通知
-                    if self.app_state.get("event_hub"):
-                        self.app_state["event_hub"].publish(
-                            EventType.ERROR_DATA_PROCESSING,
-                            {
-                                "file": file_name,
-                                "error": str(json_err),
-                                "line": json_err.lineno,
-                                "column": json_err.colno
-                            },
-                            "file_loader",
-                            EventPriority.HIGH
-                        )
-                    
-                    raise AppError(
-                        f"{error_message} ({line_col})",
-                        severity=ErrorSeverity.ERROR,
-                        category=ErrorCategory.DATA_PROCESSING,
-                        recovery_actions=[RecoveryAction.RETRY, RecoveryAction.CANCEL],
-                        original_exception=json_err,
-                        context={"file_path": file_path, "line": json_err.lineno, "column": json_err.colno}
-                    )
+                # 読み込めなかった理由はDataManagerが通知する
+                if not data_manager.load_json_file(file_path):
+                    if feedback_manager:
+                        feedback_manager.complete_operation(operation_id, status=OperationStatus.ERROR)
+                    return
                 
                 # 中間進捗更新
                 if feedback_manager:
@@ -726,21 +718,41 @@ class FleDjSONApp:
         if len(self.app_state["recently_opened_files"]) > max_files:
             self.app_state["recently_opened_files"] = self.app_state["recently_opened_files"][:max_files]
 
+    def _save_if_still_open(self, source: Optional[str], save: Callable[[str], Any], file_path: str) -> bool:
+        """
+        sourceのファイルを開いている間だけ保存する。別のファイルを開いた後に保存すると、その中身を書き込んでしまうため
+
+        Args:
+            source: 保存の操作をしたときに開いていたファイルのパス
+            save: 保存する処理
+            file_path: 保存先のファイルパス
+
+        Returns:
+            bool: 保存が成功したかどうか
+        """
+        if not self._opening_file:
+            with self._file_lock:
+                if self.app_state.get("current_file") == source:
+                    return save(file_path)
+        NotificationSystem(self.page).show_warning(t("notification.file_save_skipped"))
+        return False
+
+    def on_save_file_result(self, e: FilePickerResultEvent):
+        """ファイル保存ダイアログの結果処理"""
+        if e.path:
+            self._save_if_still_open(self.app_state.get("current_file"), self._save_as, e.path)
+
     @with_error_handling(
         category=ErrorCategory.FILE_IO, 
         recovery_actions=[RecoveryAction.RETRY, RecoveryAction.ALTERNATIVE, RecoveryAction.CANCEL]
     )
-    def on_save_file_result(self, e: FilePickerResultEvent):
-        """ファイル保存ダイアログの結果処理"""
-        if not e.path:
-            return
-
+    def _save_as(self, file_path: str):
+        """名前を付けて保存する"""
         # FeedbackManagerを取得
         feedback_manager = self.managers.get("feedback_manager")
         # ErrorHandlerを取得
         error_handler = self.managers.get("error_handler")
         
-        file_path = e.path
         file_name = os.path.basename(file_path)
         
         # 操作を登録して開始
@@ -822,9 +834,11 @@ class FleDjSONApp:
                         if error_handler and hasattr(error_handler, 'logger'):
                             error_handler.logger.info(f"バックアップファイルを作成しました: {backup_file}")
                     
-                    # ファイル保存
+                    # ファイル保存（失敗した理由はDataManagerが通知する）
                     if not data_manager.save_json_file(file_path):
-                        raise OSError(file_path)
+                        if feedback_manager:
+                            feedback_manager.complete_operation(operation_id, status=OperationStatus.ERROR)
+                        return
                     
                 except (IOError, PermissionError) as io_err:
                     # 書き込み関連のエラー
@@ -837,9 +851,10 @@ class FleDjSONApp:
                         context={"file_path": file_path}
                     )
                 
-                # 操作完了を通知（通知は削除）
+                # 操作完了を通知
                 if feedback_manager:
                     feedback_manager.complete_operation(operation_id)
+                NotificationSystem(self.page).show_save_success(file_name)
                 
                 # current_fileを更新
                 self.app_state["current_file"] = file_path
@@ -940,14 +955,7 @@ class FleDjSONApp:
             if feedback_manager and operation_id:
                 feedback_manager.error_operation(operation_id, error_message)
             else:
-                # FeedbackManagerがない場合は従来のSnackBarを使用
-                self.page.snack_bar = SnackBar(
-                    content=Text(error_message),
-                    action=t("dialog.close"),
-                    bgcolor=ft.Colors.RED,
-                    open=True
-                )
-                self.page.update()
+                NotificationSystem(self.page).show_error(error_message)
             
             # ErrorHandlerでエラーを処理
             if error_handler:
@@ -963,15 +971,14 @@ class FleDjSONApp:
 
     def trigger_save_as_dialog(self):
         """名前を付けて保存ダイアログを表示"""
-        if self.app_state.get("raw_data") is None:
-            self.page.snack_bar = SnackBar(
-                content=Text(t("error.no_data_to_save")),
-                open=True
-            )
-            self.page.update()
+        with self._file_lock:  # ファイルを開いている途中なら、終わるのを待ってその名前を提案する
+            raw_data = self.app_state.get("raw_data")
+            current_file = self.app_state.get("current_file")
+        if raw_data is None:
+            NotificationSystem(self.page).show_warning(t("error.no_data_to_save"))
             return
 
-        suggested_filename = os.path.basename(self.app_state.get("current_file", "")) or "data.json"
+        suggested_filename = os.path.basename(current_file or "") or "data.json"
         self.save_file_picker.save_file(
             dialog_title=t("dialog.save_as_title"),
             file_name=suggested_filename,
@@ -1605,14 +1612,18 @@ class FleDjSONApp:
             # 通知は削除：ビジュアル変更で明確なため不要
     
     def save_file_directly(self, file_path: str) -> bool:
-        """ファイルを直接保存する
+        """開いているファイルを上書き保存する
         
         Args:
-            file_path: 保存先のファイルパス
+            file_path: 保存の操作をしたときに開いていたファイルのパス
             
         Returns:
             bool: 保存が成功したかどうか
         """
+        return self._save_if_still_open(file_path, self._overwrite_file, file_path)
+    
+    def _overwrite_file(self, file_path: str) -> bool:
+        """編集中の内容を適用してから、ファイルを上書きする"""
         data_manager = self.managers.get("data_manager")
         if not data_manager:
             return False
@@ -1626,8 +1637,9 @@ class FleDjSONApp:
             form_manager.save_changes(dummy_event)
         
         try:
+            # 失敗した理由はDataManagerが通知する
             if not data_manager.save_json_file(file_path):
-                raise OSError(file_path)
+                return False
             
             # 削除フラグをリセット
             self.app_state["node_deleted_since_last_save"] = False
@@ -1646,19 +1658,7 @@ class FleDjSONApp:
                 except Exception as update_ex:
                     print(f"[WARNING] 保存ボタンの更新に失敗: {update_ex}")
             
-            # フィードバック表示
-            # NotificationSystemを優先的に使用
-            try:
-                from notification_system import NotificationSystem
-                notification_system = NotificationSystem(self.page)
-                notification_system.show_ctrl_s_save()
-                print("[OK] Ctrl+S保存の通知を表示しました（NotificationSystem）")
-            except Exception as notif_ex:
-                # フォールバック: FeedbackManagerを使用
-                print(f"NotificationSystemエラー: {notif_ex}")
-                feedback_manager = self.managers.get("feedback_manager")
-                if feedback_manager:
-                    feedback_manager.show_success(t("notification.file_saved_success").format(filename=os.path.basename(file_path)))
+            NotificationSystem(self.page).show_ctrl_s_save()
             
             return True
         except Exception as e:

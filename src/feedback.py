@@ -349,6 +349,24 @@ class FeedbackManager:
         """
         self.show_toast(message, icon=Icons.ERROR, icon_color=Colors.RED)
     
+    def show_warning(self, message: str):
+        """
+        警告メッセージを表示します。
+        
+        Args:
+            message (str): 警告メッセージ
+        """
+        self.show_toast(message, icon=Icons.WARNING_AMBER, icon_color=Colors.AMBER)
+    
+    def show_info(self, message: str):
+        """
+        お知らせを表示します。
+        
+        Args:
+            message (str): 表示するメッセージ
+        """
+        self.show_toast(message)
+    
     def show_toast(self, message: str, duration: int = 3000, icon: str = Icons.INFO, icon_color: str = Colors.PRIMARY):
         """
         トースト通知を表示します。
@@ -378,30 +396,6 @@ class FeedbackManager:
                     self.page.update()
             
             threading.Timer(duration / 1000, hide_toast).start()
-    
-    def show_snack_bar(self, message: str, action_text: str = "OK", bg_color: Optional[str] = None):
-        """
-        スナックバーを表示します。
-        
-        Args:
-            message (str): 表示するメッセージ
-            action_text (str): アクションテキスト
-            bg_color (str, optional): 背景色
-        """
-        if not self.page:
-            return
-            
-        snack_bar = ft.SnackBar(
-            content=Text(message),
-            action=action_text
-        )
-        
-        if bg_color:
-            snack_bar.bgcolor = bg_color
-        
-        self.page.snack_bar = snack_bar
-        self.page.snack_bar.open = True
-        self.page.update()
     
     def _update_loading_display(self, operation_id: str, message: str, progress: float):
         """

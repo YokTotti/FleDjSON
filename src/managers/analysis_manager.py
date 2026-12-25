@@ -12,6 +12,7 @@ from collections import defaultdict, Counter
 from typing import Any, Callable, Dict, List, Tuple, Set, Optional, Union
 import flet as ft
 from translation import t
+from notification_system import NotificationSystem
 
 
 class AnalysisManager:
@@ -1446,17 +1447,7 @@ class AnalysisManager:
         # ファイルが選択されなかった場合は何もしない
         if not e.files or len(e.files) == 0:
             if self.page:
-                try:
-                    from notification_system import NotificationSystem
-                    notification_system = NotificationSystem(self.page)
-                    notification_system.show_warning(t("notification.file_load_cancelled"))
-                except Exception as notif_ex:
-                    print(f"代替通知システムエラー: {notif_ex}")
-                    try:
-                        self.page.snack_bar = ft.SnackBar(content=ft.Text(t("notification.file_load_cancelled")), open=True)
-                        self.page.update()
-                    except:
-                        print("[WARNING] 全ての通知方法が失敗しました")
+                NotificationSystem(self.page).show_warning(t("notification.file_load_cancelled"))
             return
 
         file_path = e.files[0].path
@@ -1476,12 +1467,7 @@ class AnalysisManager:
             
             if "error" in analysis_results:
                 if self.page:
-                    self.page.snack_bar = ft.SnackBar(
-                        content=ft.Text(t("error.analysis_failed").format(error=analysis_results['error'])), 
-                        open=True,
-                        bgcolor=ft.Colors.RED_ACCENT_700
-                    )
-                    self.page.update()
+                    NotificationSystem(self.page).show_error(t("error.analysis_failed").format(error=analysis_results['error']))
                 return
             
             # 状態更新
@@ -1518,23 +1504,13 @@ class AnalysisManager:
             
             # 成功メッセージ
             if self.page:
-                self.page.snack_bar = ft.SnackBar(
-                    content=ft.Text(t("notification.file_loaded").format(filename=os.path.basename(file_path))), 
-                    open=True,
-                    bgcolor=ft.Colors.GREEN_ACCENT_700
-                )
-                self.page.update()
+                NotificationSystem(self.page).show_success(t("notification.file_loaded").format(filename=os.path.basename(file_path)))
             print(f"[FILE] Loaded file: {file_path}")
             
         except Exception as ex:
             error_message = t("error.file_loading_error").format(error=str(ex))
             if self.page:
-                self.page.snack_bar = ft.SnackBar(
-                    content=ft.Text(error_message), 
-                    open=True,
-                    bgcolor=ft.Colors.RED_ACCENT_700
-                )
-                self.page.update()
+                NotificationSystem(self.page).show_error(error_message)
             print(f"[ERROR] Error loading file: {ex}")
             import traceback
             traceback.print_exc()

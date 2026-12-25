@@ -11,7 +11,6 @@ from typing import Optional, Any, Dict, List, Set, Union, Tuple, Callable
 import json
 import os
 import copy
-import gc
 import math
 import time
 from datetime import datetime
@@ -21,8 +20,7 @@ from collections import defaultdict
 
 # 最適化モジュールをインポート
 from optimizations import (
-    LazyJSONLoader, CachedDataManager, BackgroundProcessor,
-    memoize, performance_log
+    CachedDataManager, memoize, performance_log
 )
 
 # ロギング設定をインポート
@@ -30,6 +28,7 @@ from logging_config import get_logger
 
 # 翻訳システムをインポート
 from translation import t
+from notification_system import NotificationSystem
 
 # ロガーの取得
 logger = get_logger(__name__)
@@ -64,13 +63,6 @@ class DataManager:
         
         # 最適化のためのコンポーネント
         self.cache_manager = CachedDataManager(cache_size=500)
-        self.background_processor = BackgroundProcessor()
-        self._lazy_loaders = {}
-        
-        # ステータス変数
-        self._is_large_file = False
-        self._loading_canceled = False
-        self._loading_task_id = None
         
         # IDで参照し合うレコードの配列ではなく、入れ子のJSONとして表示しているか
         self._nested_view = False
@@ -100,142 +92,22 @@ class DataManager:
             # UIの読み込み状態を更新
             self._set_loading_state(True, "JSONファイルを読み込み中...")
             
-            # ファイルサイズを確認して読み込み方法を決定
-            file_size = os.path.getsize(file_path)
-            self._is_large_file = file_size > 10 * 1024 * 1024  # 10MB以上を大きなファイルとみなす
+            with open(file_path, 'r', encoding='utf-8') as f:
+                data = json.load(f)
             
-            if self._is_large_file:
-                # 大きなファイルの場合、LazyJSONLoaderを使用
-                logger.info(f"Large file detected ({file_size / 1024 / 1024:.2f} MB). Using optimized loading.")
-                
-                # LazyJSONLoaderの作成
-                loader = LazyJSONLoader(file_path)
-                self._lazy_loaders[file_path] = loader
-                
-                # 構造情報を取得
-                structure = loader.get_structure()
-                
-                if "error" in structure:
-                    raise ValueError(f"Failed to analyze file structure: {structure['error']}")
-                
-                # バックグラウンドで読み込みを開始
-                self._loading_task_id = self.background_processor.submit(
-                    self._load_large_file_async,
-                    self._on_large_file_loaded,
-                    self._on_loading_error,
-                    file_path, loader
-                )
-                
-                # 一時的な状態を設定
-                self.app_state["current_file"] = file_path
-                self.app_state["selected_node_id"] = None
-                self.app_state["is_loading"] = True
-                
-                # UIコントロールの状態更新
-                if "selected_file_path_text" in self.ui_controls and self.ui_controls["selected_file_path_text"]:
-                    self.ui_controls["selected_file_path_text"].value = os.path.basename(file_path)
-                    self.ui_controls["selected_file_path_text"].update()
-                
-                # 最初のメタデータをもとに仮の解析結果を生成
-                self._set_preliminary_analysis(structure)
-                
-                return True
-                
-            else:
-                # 通常のファイルの場合、直接読み込む
-                with open(file_path, 'r', encoding='utf-8') as f:
-                    data = json.load(f)
-                
-                return self._process_loaded_data(file_path, data)
-                
+            return self._process_loaded_data(file_path, data)
         except Exception as e:
-            self._set_loading_state(False)
-            error_message = t("error.json_load_failed").format(error=str(e))
-            logger.error(error_message)
-            
-            # エラーメッセージを表示
-            if self.page:
-                self.page.snack_bar = ft.SnackBar(
-                    content=ft.Text(error_message),
-                    bgcolor=ft.Colors.RED,
-                    action=t("dialog.close")
-                )
-                self.page.snack_bar.open = True
-                self.page.update()
-            
+            if isinstance(e, json.JSONDecodeError):
+                location = t("error.json_parse_location").format(line=e.lineno, col=e.colno)
+                message = f"{t('error.json_parse_failed').format(error=e.msg)} ({location})"
+            else:
+                message = t("error.json_load_failed").format(error=str(e))
+            logger.error(message)
+            NotificationSystem(self.page).show_error(message)
             return False
         finally:
             # 最後に読み込み状態を解除
             self._set_loading_state(False)
-    
-    def _load_large_file_async(self, file_path: str, loader: LazyJSONLoader) -> Dict[str, Any]:
-        """バックグラウンドで大きなJSONファイルを読み込む"""
-        # スレッドでの処理なので、UIを直接更新しないよう注意
-        try:
-            # キャンセルフラグのチェック
-            if self._loading_canceled:
-                return {"status": "canceled", "file_path": file_path}
-            
-            # データを読み込む
-            data = loader.load_full()
-            
-            # メモリ使用量を削減するためにキャッシュをクリア
-            gc.collect()
-            
-            return {
-                "status": "success",
-                "file_path": file_path,
-                "data": data
-            }
-            
-        except Exception as e:
-            return {
-                "status": "error",
-                "file_path": file_path,
-                "error": str(e)
-            }
-    
-    def _on_large_file_loaded(self, result: Dict[str, Any]) -> None:
-        """大きなファイルの読み込みが完了したときに呼び出されるコールバック"""
-        if result["status"] == "canceled":
-            logger.info("File loading was canceled.")
-            return
-            
-        if result["status"] == "error":
-            self._set_loading_state(False)
-            error_message = t("error.json_load_failed").format(error=result['error'])
-            logger.error(error_message)
-            
-            # エラーメッセージを表示
-            if self.page:
-                self.page.snack_bar = ft.SnackBar(
-                    content=ft.Text(error_message),
-                    bgcolor=ft.Colors.RED,
-                    action=t("dialog.close")
-                )
-                self.page.snack_bar.open = True
-                self.page.update()
-            
-            return
-        
-        # データの処理を続行
-        self._process_loaded_data(result["file_path"], result["data"])
-    
-    def _on_loading_error(self, error: Exception) -> None:
-        """読み込み中にエラーが発生したときに呼び出されるコールバック"""
-        self._set_loading_state(False)
-        error_message = t("error.file_loading_error").format(error=str(error))
-        logger.error(error_message)
-        
-        # エラーメッセージを表示
-        if self.page:
-            self.page.snack_bar = ft.SnackBar(
-                content=ft.Text(error_message),
-                bgcolor=ft.Colors.RED,
-                action=t("dialog.close")
-            )
-            self.page.snack_bar.open = True
-            self.page.update()
     
     def _set_loading_state(self, is_loading: bool, message: str = None) -> None:
         """読み込み状態を設定する"""
@@ -251,26 +123,6 @@ class DataManager:
             
             loading_indicator.visible = is_loading
             loading_indicator.update()
-    
-    def _set_preliminary_analysis(self, structure: Dict[str, Any]) -> None:
-        """大きなファイルの読み込み中に仮の解析結果を設定する"""
-        preliminary_analysis = {
-            "structure_type": structure.get("type", "unknown"),
-            "file_size": structure.get("file_size", 0),
-            "estimated_items": structure.get("estimated_items"),
-            "preliminary": True
-        }
-        
-        self.app_state["preliminary_analysis"] = preliminary_analysis
-        
-        # 解析結果のテキストを更新
-        analysis_text = self.ui_controls.get("analysis_result_summary_text")
-        if analysis_text:
-            file_size_mb = structure.get("file_size", 0) / 1024 / 1024
-            estimated_items = structure.get("estimated_items", "不明")
-            
-            analysis_text.value = t("loading.analyzing").format(size=f"{file_size_mb:.2f}", items=estimated_items)
-            analysis_text.update()
     
     def _update_analysis_result_display(self, analysis_results: Dict[str, Any]) -> None:
         """解析結果をUIに表示する"""
@@ -495,22 +347,7 @@ class DataManager:
             error_message = t("error.json_processing_failed").format(error=str(e))
             logger.error(error_message)
             
-            # エラーメッセージを表示
-            if self.page:
-                try:
-                    from notification_system import NotificationSystem
-                    notification_system = NotificationSystem(self.page)
-                    notification_system.show_error(error_message)
-                except Exception:
-                    # フォールバック: 従来のSnackBar
-                    self.page.snack_bar = ft.SnackBar(
-                        content=ft.Text(error_message),
-                        bgcolor=ft.Colors.RED,
-                        action=t("dialog.close")
-                    )
-                    self.page.snack_bar.open = True
-                    self.page.update()
-            
+            NotificationSystem(self.page).show_error(error_message)
             return False
     
     def _update_recent_files(self, file_path: str) -> None:
@@ -542,6 +379,8 @@ class DataManager:
         """
         現在のデータをJSONファイルとして保存する
         
+        失敗したときは理由を画面に通知する。成功したときの通知は呼び出し側で出す。
+        
         Args:
             file_path: 保存先のファイルパス
             
@@ -553,6 +392,7 @@ class DataManager:
             
             if self.app_state.get("raw_data") is None:
                 logger.error("No data to save.")
+                NotificationSystem(self.page).show_warning(t("error.no_data_to_save"))
                 return False
             
             # 保存前に空のテンプレートアイテムを削除
@@ -578,27 +418,11 @@ class DataManager:
             if self.page:
                 self.page.title = f"FleDjSON - {os.path.basename(file_path)}"
                 self.page.update()
-                
-                # 保存成功メッセージ
-                self.page.snack_bar = ft.SnackBar(
-                    content=ft.Text(t("notification.file_saved").format(filename=os.path.basename(file_path))),
-                    bgcolor=ft.Colors.GREEN_700,
-                )
-                self.page.snack_bar.open = True
-                self.page.update()
             
             return True
         except Exception as e:
             logger.error(f"Error saving JSON file: {str(e)}")
-            
-            if self.page:
-                self.page.snack_bar = ft.SnackBar(
-                    content=ft.Text(t("notification.file_save_failed").format(error=str(e))),
-                    bgcolor=ft.Colors.RED,
-                )
-                self.page.snack_bar.open = True
-                self.page.update()
-                
+            NotificationSystem(self.page).show_error(t("notification.file_save_failed").format(error=str(e)))
             return False
     
     @performance_log(label="Build Data Map and Tree")
@@ -1466,30 +1290,13 @@ class DataManager:
                 form_manager.clear_detail_form()
                 form_manager.update_detail_buttons_state()
 
-        # 削除成功メッセージ（代替システム）
+        # 削除成功メッセージ
         if self.page:
-            try:
-                from notification_system import NotificationSystem
-                notification_system = NotificationSystem(self.page)
-                child_count = len(nodes_to_delete) - 1
-                if child_count > 0:
-                    notification_system.show_info(t("notification.node_deleted_with_children", default=f"ノード '{node_id}' とその子孫 ({child_count}個) を削除しました").format(id=node_id, count=child_count))
-                else:
-                    notification_system.show_info(t("notification.node_deleted_success").format(id=node_id))
-            except Exception as notif_ex:
-                # フォールバック: 従来のSnackBar
-                print(f"代替通知システムエラー: {notif_ex}")
-                try:
-                    self.page.snack_bar = ft.SnackBar(
-                        content=ft.Text(t("notification.node_deleted_with_children", default=f"ノード '{node_id}' とその子孫 ({len(nodes_to_delete) -1}個) を削除しました。").format(id=node_id, count=len(nodes_to_delete) -1)),
-                        bgcolor=ft.Colors.GREEN_ACCENT_700,
-                        duration=4000
-                    )
-                    self.page.snack_bar.open = True
-                    self.page.update()
-                    print("[OK] フォールバック：従来スナックバーを表示")
-                except:
-                    print("[WARNING] 全ての通知方法が失敗しました")
+            child_count = len(nodes_to_delete) - 1
+            if child_count > 0:
+                NotificationSystem(self.page).show_info(t("notification.node_deleted_with_children", default=f"ノード '{node_id}' とその子孫 ({child_count}個) を削除しました").format(id=node_id, count=child_count))
+            else:
+                NotificationSystem(self.page).show_info(t("notification.node_deleted_success").format(id=node_id))
             
         return True
     
