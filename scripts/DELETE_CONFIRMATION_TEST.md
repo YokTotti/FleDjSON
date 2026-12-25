@@ -4,8 +4,8 @@
 
 ### 1. アプリケーションの起動
 ```bash
-cd /Users/toshiyuki/Documents/program_source/fledjson-dev
-poetry run python src/main.py
+# リポジトリのルートで実行
+uv run python src/main.py
 ```
 
 ### 2. テストファイルの読み込み

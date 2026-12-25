@@ -31,10 +31,8 @@ if sys.version_info < (3, 12):
     print("\n[WARNING] このアプリケーションはPython 3.12以上が必要です")
     print("[ERROR] アプリケーションの起動に失敗しました")
     print("\n[INFO] 修正するには、以下のコマンドを実行してください:")
-    print("1. pyenv global 3.12.3")
-    print("2. poetry env use python3.12.3")
-    print("3. poetry install")
-    print("4. poetry run python src/main.py")
+    print("1. uv sync --python 3.12")
+    print("2. uv run python src/main.py")
     sys.exit(1)
 
 # FleDjSONAppをインポート

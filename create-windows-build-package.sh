@@ -32,7 +32,7 @@ cp -r tests $TEMP_DIR/$PROJECT_NAME/
 
 # プロジェクト設定ファイル
 cp pyproject.toml $TEMP_DIR/$PROJECT_NAME/
-cp poetry.lock $TEMP_DIR/$PROJECT_NAME/
+cp uv.lock $TEMP_DIR/$PROJECT_NAME/
 cp pytest.ini $TEMP_DIR/$PROJECT_NAME/
 
 # ビルドスクリプト
@@ -58,37 +58,37 @@ cat > $TEMP_DIR/$PROJECT_NAME/WINDOWS_BUILD_README.md << 'EOF'
 
 ## 必要な環境
 - Python 3.12以上
-- Poetry
+- uv
 - Windows 10/11
 
 ## セットアップ手順
 
-### 1. Poetryのインストール（未インストールの場合）
+### 1. uvのインストール（未インストールの場合）
 ```powershell
-(Invoke-WebRequest -Uri https://install.python-poetry.org -UseBasicParsing).Content | python -
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
 ```
 
 ### 2. 依存関係のインストール
 ```powershell
 cd FleDjSON
-poetry install
+uv sync --python 3.12
 ```
 
 ### 3. ビルド方法
 
 #### 方法A: Flet公式ビルドコマンド（推奨）
 ```powershell
-poetry run flet build windows
+uv run flet build windows
 ```
 
 #### 方法B: PyInstallerスクリプトを使用
 ```powershell
-poetry run python win-pyinstaller-build.py
+uv run python win-pyinstaller-build.py
 ```
 
 #### 方法C: PyInstallerでFletビルドメソッドを使用
 ```powershell
-poetry run python win-pyinstaller-build.py --method flet
+uv run python win-pyinstaller-build.py --method flet
 ```
 
 ### 4. ビルド結果

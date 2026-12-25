@@ -42,7 +42,7 @@ def create_test_data():
     
     print(f"[OK] テストファイルを作成しました: {test_file}")
     print("\n手動テスト手順:")
-    print("1. poetry run python src/main.py でアプリを起動")
+    print("1. uv run python src/main.py でアプリを起動")
     print(f"2. 「JSONファイルを選択」で {test_file} を開く")
     print("3. ファイル名が「test_save_as_original.json」と表示されることを確認")
     print("4. 「名前を付けて保存...」をクリック")

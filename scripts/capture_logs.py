@@ -3,11 +3,12 @@
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 # アプリを起動してログをキャプチャ
 proc = subprocess.Popen(
-    ["poetry", "run", "python", "src/main.py"],
-    cwd="/Users/toshiyuki/Documents/program_source/fledjson-dev",
+    ["uv", "run", "python", "src/main.py"],
+    cwd=Path(__file__).resolve().parent.parent,
     stdout=subprocess.PIPE,
     stderr=subprocess.STDOUT,
     text=True,

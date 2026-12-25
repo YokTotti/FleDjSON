@@ -147,7 +147,7 @@ def build_with_flet():
     
     if result.returncode != 0:
         print("[ERROR] Build failed.")
-        print("Try running: poetry run flet build windows")
+        print("Try running: uv run flet build windows")
         sys.exit(1)
     
     print(f"[OK] Build complete.")

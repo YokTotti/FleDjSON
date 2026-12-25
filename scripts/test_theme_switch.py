@@ -18,7 +18,7 @@ def main():
     print("[THEME] テーマ切り替え機能のテスト")
     print("=" * 50)
     print("\nテスト手順:")
-    print("1. poetry run python src/main.py でアプリを起動")
+    print("1. uv run python src/main.py でアプリを起動")
     print("2. 右上のパレットアイコンをクリック")
     print("3. 以下の各テーマを選択して確認:")
     print("   - システムテーマ: OSの設定に従う")

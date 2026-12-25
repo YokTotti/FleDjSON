@@ -111,11 +111,8 @@ $RECYCLE.BIN/
 # pyenv
 .python-version
 
-# poetryのキャッシュと仮想環境
-.poetry/
-poetry.toml
+# 仮想環境
 .venv/
-poetry/
 
 # デバッグファイル・テスト関連
 debug/

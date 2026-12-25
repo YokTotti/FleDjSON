@@ -41,38 +41,38 @@ FleDjSONは、JSONデータを視覚的に編集・操作できる汎用GUIエ�
 
 - Python 3.12系
   - 3.13以上は未検証です
-- Poetry
+- [uv](https://docs.astral.sh/uv/)
 - 依存パッケージ:
   - flet[all]
   - pyinstaller (ビルド用、オプション)
 
 ## インストールと実行
 
-### Poetry を使用する場合
+### uv を使用する場合
 
 ```bash
 # リポジトリをクローン
 git clone https://github.com/yok-tottii/FleDjSON.git
 cd FleDjSON
 
-# 依存関係をインストール
-poetry install
+# 依存関係をインストール（Python 3.12の仮想環境を.venvに作成）
+uv sync --python 3.12
 
 # アプリケーションを実行
-poetry run flet run src/main.py
+uv run flet run src/main.py
 ```
 
 ### Pip を使用する場合
 
-> **注記**: このプロジェクトはPoetryで依存関係を管理しているため、requirements.txtは含まれていません。以下の方法でインストールできます。
+> **注記**: このプロジェクトはuvで依存関係を管理しているため、requirements.txtは含まれていません。以下の方法でインストールできます。
 
 ```bash
 # リポジトリをクローン
 git clone https://github.com/yok-tottii/FleDjSON.git
 cd FleDjSON
 
-# Poetryから依存関係をエクスポートしてインストール
-poetry export -f requirements.txt --output requirements.txt --without-hashes
+# uvから依存関係をエクスポートしてインストール
+uv export --format requirements-txt --output-file requirements.txt --no-hashes --no-dev
 pip install -r requirements.txt
 
 # または、pyproject.tomlから直接インストール
@@ -147,10 +147,10 @@ FleDjSONは、マネージャーベースのアーキテクチャを採用して
 
 ```bash
 # すべてのテストを実行
-poetry run pytest
+uv run pytest
 
 # カバレッジレポート付きでテストを実行
-poetry run pytest --cov=src
+uv run pytest --cov=src
 ```
 
 ## ビルド方法
@@ -159,9 +159,9 @@ poetry run pytest --cov=src
 
 ```bash
 # Fletのビルドコマンドを使用
-poetry run flet build macos  # macOS用
-poetry run flet build windows  # Windows用
-poetry run flet build linux  # Linux用(未検証)
+uv run flet build macos  # macOS用
+uv run flet build windows  # Windows用
+uv run flet build linux  # Linux用(未検証)
 ```
 
 ### Windows向けの追加オプション（PyInstaller）
@@ -171,13 +171,13 @@ PyInstallerの方がより安定して動作する場合があります。
 
 ```bash
 # PyInstallerを使用したビルド（推奨）
-poetry run python win-pyinstaller-build.py
+uv run python win-pyinstaller-build.py
 
 # オプション: Fletビルドメソッドを使用
-poetry run python win-pyinstaller-build.py --method flet
+uv run python win-pyinstaller-build.py --method flet
 
 # オプション: シンプルなPyInstallerビルド
-poetry run python win-pyinstaller-build.py --method simple
+uv run python win-pyinstaller-build.py --method simple
 ```
 
 PyInstallerビルドの利点：
@@ -204,10 +204,10 @@ macOS/Linux環境からWindows環境へファイルを転送する際は、以�
 
 ```bash
 # Androidアプリとしてビルド
-poetry run flet build apk
+uv run flet build apk
 
 # iOSアプリとしてビルド
-poetry run flet build ipa
+uv run flet build ipa
 ```
 
 ### Webアプリとしてビルド（未検証）
@@ -216,7 +216,7 @@ poetry run flet build ipa
 
 ```bash
 # Webアプリとして実行
-poetry run flet run --web
+uv run flet run --web
 ```
 
 ビルドの詳細については[Flet公式ドキュメント](https://flet.dev/docs/guides/python/packaging-desktop-app)を参照してください。
@@ -269,7 +269,7 @@ FleDjSON/
 │   ├── examples/               # サンプルJSONファイル
 │   └── genericity_verification.md
 ├── pyproject.toml             # プロジェクト設定
-├── poetry.lock                # 依存関係ロック
+├── uv.lock                    # 依存関係ロック
 ├── pytest.ini                 # pytest設定
 └── README.md                  # このファイル
 ```
@@ -305,13 +305,13 @@ FleDjSONは以下の環境変数をサポートしています：
 
   ```bash
   # 本番モード（初期化メッセージ非表示、WARNING以上のログ）
-  DEBUG_MODE=0 poetry run flet run src/main.py
+  DEBUG_MODE=0 uv run flet run src/main.py
   
   # 通常デバッグ（初期化メッセージ表示、INFO以上のログ）
-  DEBUG_MODE=1 poetry run flet run src/main.py
+  DEBUG_MODE=1 uv run flet run src/main.py
   
   # 詳細デバッグ（すべてのデバッグ情報表示）
-  DEBUG_MODE=2 poetry run flet run src/main.py
+  DEBUG_MODE=2 uv run flet run src/main.py
   ```
 
 ## 謝辞
