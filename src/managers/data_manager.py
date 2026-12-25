@@ -458,8 +458,10 @@ class DataManager:
 
         # 同じフォルダの一時ファイルに書き終えてから差し替える
         temp_path = os.path.join(os.path.dirname(target), f".{uuid.uuid4().hex}.tmp")
+        # 非公開のファイルの内容が一時ファイルから読まれないよう、元の権限を写すまでは本人だけが読めるようにする
+        mode = 0o600 if exists else 0o666
         try:
-            with open(temp_path, 'xb') as f:
+            with open(temp_path, 'xb', opener=lambda path, flags: os.open(path, flags, mode)) as f:
                 f.write(data)
                 f.flush()
                 os.fsync(f.fileno())
