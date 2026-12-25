@@ -11,6 +11,8 @@ FleDjSONは、JSONデータを視覚的に編集・操作できる汎用GUIエ�
 [![License](https://img.shields.io/badge/License-MIT-yellow)](LICENSE.md)
 [![Code Lines](https://img.shields.io/badge/Lines%20of%20Code-18%2C786-brightgreen)](https://github.com/yok-tottii/FleDjSON)
 
+> このリポジトリは[uv](https://docs.astral.sh/uv/)で依存関係を管理しています。Poetryで管理していた移行前の版は[FleDjSON-poetry](https://github.com/YokTotti/FleDjSON-poetry)にあります。
+
 ## 特徴と機能
 
 - **JSONデータの視覚化**: 複雑なJSON構造をツリー形式で表示し、データ関係を把握しやすくします
@@ -147,10 +149,10 @@ FleDjSONは、マネージャーベースのアーキテクチャを採用して
 
 ```bash
 # すべてのテストを実行
-uv run pytest
+PYTHONPATH=.:src uv run pytest --continue-on-collection-errors
 
 # カバレッジレポート付きでテストを実行
-uv run pytest --cov=src
+PYTHONPATH=.:src uv run pytest --continue-on-collection-errors --cov=src
 ```
 
 ## ビルド方法
