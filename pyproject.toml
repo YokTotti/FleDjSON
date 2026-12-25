@@ -8,7 +8,7 @@ authors = [
 readme = "README.md"
 requires-python = ">=3.12,<3.14"
 dependencies = [
-    "flet[all] (==0.28.3)",
+    "flet[all] (==0.28.2)",  # 0.28.3はmacOSでファイル選択と保存の画面が開かない
     "pyinstaller (>=6.13.0,<7.0.0)"
 ]
 
