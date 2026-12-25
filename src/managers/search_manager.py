@@ -6,7 +6,8 @@ FleDjSONでの検索機能を提供する
 検索インデックスの構築、検索実行、UI制御などの機能を担当する
 """
 
-import asyncio
+import threading
+import time
 import flet as ft
 from typing import Dict, List, Any, Optional, Callable, Tuple, Set
 import re
@@ -56,7 +57,8 @@ class SearchManager(EventAwareManager):
         self.search_results = []
         self.current_search_index = -1
         self.search_index = []
-        self.debounce_task = None
+        self._latest_request = None  # 最後に受け付けた検索
+        self._search_lock = threading.Lock()
         
         # UI要素の参照
         self.search_field = None
@@ -142,6 +144,10 @@ class SearchManager(EventAwareManager):
         # JSONデータが読み込まれていない場合は何もしない
         if not self.app_state.get("raw_data"):
             return
+
+        tree_ids = set(self.app_state.get("root_ids", []))
+        for child_ids in self.app_state.get("children_map", {}).values():
+            tree_ids.update(child_ids)
 
         # 検索インデックスの構築
         def index_node(
@@ -298,7 +304,9 @@ class SearchManager(EventAwareManager):
             # データマップに登録する
             if "data_map" not in self.app_state:
                 self.app_state["data_map"] = {}
-            self.app_state["data_map"][node_id] = node
+            # ツリーに表示中のノードは、同じIDを持つ入れ子の要素で上書きしない
+            if override_node_id is None and node_id not in tree_ids:
+                self.app_state["data_map"][node_id] = node
             
             # 子ノードも処理
             if children_key in node and isinstance(node[children_key], list):
@@ -355,29 +363,27 @@ class SearchManager(EventAwareManager):
         print(f"[DATA] 検索インデックスを構築しました({len(self.search_index)}ノード)")
     
     def on_search_change(self, e: ft.ControlEvent) -> None:
-        """検索フィールド変更時のハンドラ(デバウンス処理)"""
-        # 検索語を保存
-        self.search_term = e.control.value
-        
-        # 検索が空の場合は結果をクリア
-        if not self.search_term:
-            self.clear_search_results()
-            return
-        
-        # 検索実行
-        self.perform_search()
-    
-    async def _debounced_search(self) -> None:
-        """デバウンス処理(検索実行を遅延)"""
-        # 200ms待機してから検索実行
-        await asyncio.sleep(0.2)
-        
-        # UI更新はメインスレッドで行う必要がある
-        if self.page:
-            self.page.update_async(lambda: self.perform_search())
-        else:
+        """
+        検索フィールド変更時のハンドラ
+
+        Fletはイベントごとに別のスレッドで処理するため、続けて入力されると検索が同時に走る。
+        入力が止まるのを待ち、最後の入力だけを検索する。
+        """
+        request = self._latest_request = object()
+        time.sleep(0.2)
+        with self._search_lock:
+            if request is not self._latest_request:
+                return
+
+            self.search_term = e.control.value
+
+            # 検索が空の場合は結果をクリア
+            if not self.search_term:
+                self.clear_search_results()
+                return
+
             self.perform_search()
-    
+
     def _find_matched_field_paths(self, item: Dict[str, Any], search_term_lower: str) -> List[str]:
         """
         検索インデックス項目からマッチしたフィールドパスを特定する
@@ -574,7 +580,6 @@ class SearchManager(EventAwareManager):
                     control.opacity = 1.0
                 if hasattr(control, "bgcolor"):
                     control.bgcolor = None
-                control.update()
             return
         
         # 検索結果のIDを取得
@@ -613,8 +618,6 @@ class SearchManager(EventAwareManager):
                 control.bgcolor = None
                 # 左ボーダーをリセット
                 control.border = None
-
-            control.update()
     
     def go_to_next_result(self, e: Optional[ft.ControlEvent] = None) -> None:
         """次の検索結果へ移動"""

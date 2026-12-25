@@ -9,7 +9,7 @@ import json
 import os
 import re
 from collections import defaultdict, Counter
-from typing import Any, Dict, List, Tuple, Set, Optional, Union
+from typing import Any, Callable, Dict, List, Tuple, Set, Optional, Union
 import flet as ft
 from translation import t
 
@@ -428,30 +428,116 @@ class AnalysisManager:
             
             return score
         
-        # 各フィールドのスコアを計算
-        id_candidates = [(field["name"], calculate_id_score(field)) for field in field_details if field["name"].count(".") == 0]
-        label_candidates = [(field["name"], calculate_label_score(field)) for field in field_details if field["name"].count(".") == 0]
-        children_candidates = [(field["name"], calculate_children_score(field)) for field in field_details if field["name"].count(".") == 0]
-        
-        # スコアの高い順にソート
-        id_candidates.sort(key=lambda x: x[1], reverse=True)
-        label_candidates.sort(key=lambda x: x[1], reverse=True)
-        children_candidates.sort(key=lambda x: x[1], reverse=True)
-        
+        # 名前や型のスコアだけでは誤認するため、実際の値で裏付けの取れた項目だけを候補にする
+        records = [item for item in sample_data if isinstance(item, dict)]
+        fields = [field for field in field_details if "." not in field["name"]]
+
+        def types_of(field: Dict) -> set:
+            return {type_name for type_name, _ in field.get("types", [])} - {"null"}
+
+        def best(candidates: List[Dict], score: Callable[[Dict], float], threshold: float) -> Optional[str]:
+            scored = [(field["name"], score(field)) for field in candidates]
+            name, top_score = max(scored, key=lambda x: x[1], default=(None, 0.0))
+            return name if top_score >= threshold else None
+
+        list_fields = [field for field in fields if types_of(field) and all(t.startswith("list") for t in types_of(field))]
+        id_fields = [field for field in fields if types_of(field) and types_of(field) <= {"string", "int"}]
         suggestions = {}
-        
-        # 各役割に対して最も高いスコアを持つフィールド名を採用
-        if id_candidates and id_candidates[0][1] >= 3.0:  # 最低スコアの閾値
-            suggestions["identifier"] = id_candidates[0][0]
-        
-        if label_candidates and label_candidates[0][1] >= 2.0:  # 最低スコアの閾値
-            suggestions["label"] = label_candidates[0][0]
-        
-        if children_candidates and children_candidates[0][1] >= 2.5:  # 最低スコアの閾値
-            suggestions["children_link"] = children_candidates[0][0]
-        
+
+        identifier = best([field for field in id_fields if self._is_id_name(field, len(records))], calculate_id_score, 3.0)
+        if identifier is None:
+            # IDらしい名前がなくても、子リストから参照されている項目はIDとみなす
+            link_fields = [field for field in list_fields if any(record.get(field["name"]) for record in records)]
+            identifier = next((
+                field["name"] for field in id_fields
+                if field.get("is_unique")
+                and all(record.get(field["name"]) not in (None, "") for record in records)
+                and any(self._links_to_records(records, field["name"], link) for link in link_fields)
+            ), None)
+
+        if identifier is not None:
+            suggestions["identifier"] = identifier
+            children_link = best(
+                [field for field in list_fields if self._links_to_records(records, identifier, field)],
+                calculate_children_score, 2.5
+            )
+            if children_link is not None:
+                suggestions["children_link"] = children_link
+
+        label = best([field for field in fields if types_of(field) & {"string", "int", "float"}], calculate_label_score, 2.0)
+        if label is not None:
+            suggestions["label"] = label
+
         return suggestions
     
+    def _is_id_name(self, field: Dict, record_count: int) -> bool:
+        """
+        フィールド名がIDを表しているかを判定する
+
+        "paid"や"valid"のように、たまたま"id"で終わる単語をIDとみなさないようにする。
+        """
+        name = field["name"]
+        lower = name.lower()
+        if "parent" in lower:
+            return False
+        if lower in ["id", "uuid", "guid", "key", "identifier", "code", "number", "index"]:
+            return True
+        if re.search(r"[_\-\s](id|uuid|guid)$", lower) or re.search(r"[a-z0-9](Id|ID|Uuid|UUID|Guid|GUID)$", name):
+            return True
+        if any(keyword in name for keyword in ["識別子", "番号", "コード", "ＩＤ", "キー"]) or re.search(r"[^\x00-\x7f]ID$", name):
+            return True
+        # "userid"のような小文字の名前は、全件で値が異なる場合だけIDとみなす
+        return (
+            lower.endswith("id") and record_count >= 3
+            and field.get("is_unique", False) and field.get("occurrence") == record_count
+        )
+
+    def _links_to_records(self, records: List[Dict], id_field: str, field: Dict) -> bool:
+        """
+        リスト型のフィールドが、子レコードを表しているかを実際の値から判定する
+
+        Args:
+            records: 分析対象のレコード
+            id_field: IDフィールド名
+            field: リスト型フィールドの詳細情報
+
+        Returns:
+            子のID、または子レコードそのものが入っていると判断できればTrue
+        """
+        name = field["name"]
+        lower = name.lower()
+        if "parent" in lower or "ancestor" in lower:
+            return False
+        named = any(keyword in lower for keyword in [
+            "child", "next", "sub", "items", "nodes", "elements", "members", "parts", "components", "descendants",
+            "ids", "links", "refs", "references", "targets", "destinations", "pointers", "connections", "relations"
+        ]) or any(keyword in name for keyword in [
+            "子", "下位", "項目", "要素", "メンバー", "リンク", "参照", "関連", "接続", "紐付け"
+        ])
+
+        owners = [
+            (record.get(id_field), link) for record in records
+            if isinstance(record.get(name), list) for link in record[name] if link is not None
+        ]
+        if not owners:
+            return named
+        if any(isinstance(link, dict) for _, link in owners):
+            # 子レコードが直接入っている場合は、同じID項目を持っている
+            return named and all(isinstance(link, dict) and id_field in link for _, link in owners)
+        if any(isinstance(link, (list, bool)) for _, link in owners):
+            return False
+
+        ids = {str(record[id_field]) for record in records if record.get(id_field) is not None}
+        links = [str(link) for _, link in owners]
+        resolved = sum(link in ids for link in links)
+        if named:
+            return resolved * 2 >= len(links)
+        # 名前から判断できない場合は、偶然の一致を避けるため、木構造として矛盾がないことを求める
+        return (
+            resolved == len(links) and len(set(links)) == len(links)
+            and all(str(owner) != str(link) for owner, link in owners)
+        )
+
     def get_detailed_type_name(self, value: Any) -> str:
         """
         値の詳細な型名を取得する

@@ -241,6 +241,7 @@ class TranslationSystem:
             "error.field_info_missing": {"ja": "フィールド情報が不足しています", "en": "Field information is missing"},
             "error.general": {"ja": "エラーが発生しました: {error}", "en": "An error occurred: {error}"},
             "error.cannot_drop_self": {"ja": "自分自身の上にはドロップできません", "en": "Cannot drop on itself"},
+            "error.cannot_move_here": {"ja": "データの構造上、この場所には移動できません", "en": "Cannot move here because of the data structure"},
             "error.cannot_drop_descendant": {"ja": "自分の子孫ノードを親にすることはできません", "en": "Cannot make a descendant node a parent"},
             
             # ダイアログ
