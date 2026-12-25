@@ -6,8 +6,7 @@ FleDjSONでの検索機能を提供する
 検索インデックスの構築、検索実行、UI制御などの機能を担当する
 """
 
-import threading
-import time
+import asyncio
 import flet as ft
 from typing import Dict, List, Any, Optional, Callable, Tuple, Set
 import re
@@ -58,7 +57,6 @@ class SearchManager(EventAwareManager):
         self.current_search_index = -1
         self.search_index = []
         self._latest_request = None  # 最後に受け付けた検索
-        self._search_lock = threading.Lock()
         
         # UI要素の参照
         self.search_field = None
@@ -362,27 +360,25 @@ class SearchManager(EventAwareManager):
         
         print(f"[DATA] 検索インデックスを構築しました({len(self.search_index)}ノード)")
     
-    def on_search_change(self, e: ft.ControlEvent) -> None:
+    async def on_search_change(self, e: ft.ControlEvent) -> None:
         """
         検索フィールド変更時のハンドラ
 
-        Fletはイベントごとに別のスレッドで処理するため、続けて入力されると検索が同時に走る。
         入力が止まるのを待ち、最後の入力だけを検索する。
         """
         request = self._latest_request = object()
-        time.sleep(0.2)
-        with self._search_lock:
-            if request is not self._latest_request:
-                return
+        await asyncio.sleep(0.2)
+        if request is not self._latest_request:
+            return
 
-            self.search_term = e.control.value
+        self.search_term = e.control.value
 
-            # 検索が空の場合は結果をクリア
-            if not self.search_term:
-                self.clear_search_results()
-                return
+        # 検索が空の場合は結果をクリア
+        if not self.search_term:
+            self.clear_search_results()
+            return
 
-            self.perform_search()
+        self.perform_search()
 
     def _find_matched_field_paths(self, item: Dict[str, Any], search_term_lower: str) -> List[str]:
         """
@@ -592,14 +588,16 @@ class SearchManager(EventAwareManager):
             return
         
         # 検索結果のIDを取得
-        result_ids = [item["id"] for item in self.search_results]
+        result_ids = {item["id"] for item in self.search_results}
         
         # 現在選択されている検索結果のID
         selected_result_id = self.search_results[self.current_search_index]["id"] if 0 <= self.current_search_index < len(self.search_results) else None
         
         # ツリービューの各ノードのスタイルを更新
         for control in self.ui_controls["tree_view"].controls:
-            if not hasattr(control, "data") or not control.data:
+            if isinstance(control, ft.Draggable):
+                control = control.content.content  # 移動ロックを外しているとき、行はDragTargetの内側にある
+            if not isinstance(control, ft.Container) or not control.data:
                 continue
 
             node_id = control.data
@@ -612,13 +610,13 @@ class SearchManager(EventAwareManager):
                 if node_id == selected_result_id:
                     control.bgcolor = ft.Colors.with_opacity(0.15, ft.Colors.YELLOW)
                     # 左ボーダーをハイライト
-                    control.border = ft.border.only(
+                    control.border = ft.Border.only(
                         left=ft.BorderSide(3, ft.Colors.AMBER)
                     )
                 else:
                     control.bgcolor = ft.Colors.with_opacity(0.08, ft.Colors.YELLOW)
                     # 左ボーダーをリセット
-                    control.border = ft.border.only(
+                    control.border = ft.Border.only(
                         left=ft.BorderSide(1, ft.Colors.AMBER_200)
                     )
             else:
@@ -763,9 +761,9 @@ class SearchManager(EventAwareManager):
             return True
             
         # Ctrl+F/Cmd+F: 検索フィールドにフォーカス
-        if (e.ctrl or e.meta) and e.key == "f":
+        if (e.ctrl or e.meta) and e.key.lower() == "f":
             if self.search_field:
-                self.search_field.focus()
+                self.page.run_task(self.search_field.focus)
                 return True
                 
         # 他のキーボードイベントは処理しなかった
@@ -777,11 +775,11 @@ class SearchManager(EventAwareManager):
         self.search_field = ft.TextField(
             prefix_icon=ft.Icons.SEARCH,
             hint_text=t("placeholder.search"),
-            border_radius=ft.border_radius.all(20),
+            border=ft.OutlineInputBorder(border_radius=20),
             height=40,
             width=400,  # 横幅を400pxに固定
             text_size=14,
-            content_padding=ft.padding.only(top=5, left=15, right=10, bottom=5),
+            content_padding=ft.Padding.only(top=5, left=15, right=10, bottom=5),
             on_change=self.on_search_change,
             suffix=ft.IconButton(
                 icon=ft.Icons.CANCEL,

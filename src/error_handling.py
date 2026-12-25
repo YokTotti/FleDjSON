@@ -7,10 +7,12 @@ FleDjSONのエラー処理と回復メカニズムを提供します。
 """
 import logging
 import functools
+import inspect
 import traceback
 import time
 import json
 import os
+from contextlib import contextmanager
 from enum import Enum, auto
 from typing import Dict, Any, Optional, Callable, List, Tuple, Union, Set
 import flet as ft
@@ -456,22 +458,23 @@ def with_error_handling(
         Callable: デコレータ関数
     """
     def decorator(func):
-        @functools.wraps(func)
-        def wrapper(*args, **kwargs):
+        @contextmanager
+        def report_error(args, kwargs):
             # 第一引数がself（クラスメソッド）の場合、そこからErrorHandlerを取得
             self_arg = args[0] if args else None
             app_state = getattr(self_arg, 'app_state', None) if self_arg else None
             
             if not app_state or 'error_handler' not in app_state:
                 # ErrorHandlerが利用できない場合は元の関数をそのまま実行
-                return func(*args, **kwargs)
+                yield
+                return
             
             error_handler = app_state['error_handler']
             operation_id = kwargs.pop('operation_id', None)
             
             try:
                 # 元の関数を実行
-                return func(*args, **kwargs)
+                yield
             except Exception as e:
                 # 関数の中で処理済みのエラーは、二重に記録・表示しない
                 if any(e in (error, error.original_exception) for error in error_handler.error_history[-1:]):
@@ -499,6 +502,17 @@ def with_error_handling(
                 
                 # 例外を再発生（呼び出し元でもキャッチできるようにする）
                 raise
+        
+        if inspect.iscoroutinefunction(func):
+            @functools.wraps(func)
+            async def wrapper(*args, **kwargs):
+                with report_error(args, kwargs):
+                    return await func(*args, **kwargs)
+        else:
+            @functools.wraps(func)
+            def wrapper(*args, **kwargs):
+                with report_error(args, kwargs):
+                    return func(*args, **kwargs)
                 
         return wrapper
     return decorator

@@ -12,7 +12,6 @@ from collections import defaultdict, Counter
 from typing import Any, Callable, Dict, List, Tuple, Set, Optional, Union
 import flet as ft
 from translation import t
-from notification_system import NotificationSystem
 
 
 class AnalysisManager:
@@ -1432,88 +1431,6 @@ class AnalysisManager:
             "child_ref_fields": child_ref_fields,
             "parent_ref_fields": parent_ref_fields
         }
-    
-    def on_load_file_result(self, e: ft.FilePickerResultEvent):
-        """
-        ファイル選択ダイアログの結果を処理する
-        
-        Args:
-            e: ファイル選択結果イベント
-        """
-        # UIマネージャーの取得
-        ui_manager = self.app_state.get('ui_manager')
-        ui_state_manager = self.app_state.get('ui_state_manager')
-        
-        # ファイルが選択されなかった場合は何もしない
-        if not e.files or len(e.files) == 0:
-            if self.page:
-                NotificationSystem(self.page).show_warning(t("notification.file_load_cancelled"))
-            return
-
-        file_path = e.files[0].path
-        self.app_state["file_path"] = file_path
-        
-        try:
-            # ファイル読み込み
-            with open(file_path, 'rb') as f:
-                file_data = f.read()
-                
-            # JSONデータ解析
-            json_str = file_data.decode('utf-8')
-            raw_data = json.loads(json_str)
-            
-            # JSONデータを解析
-            analysis_results = self.analyze_json_structure(data=raw_data)
-            
-            if "error" in analysis_results:
-                if self.page:
-                    NotificationSystem(self.page).show_error(t("error.analysis_failed").format(error=analysis_results['error']))
-                return
-            
-            # 状態更新
-            self.app_state["analysis_results"] = analysis_results
-            self.app_state["raw_data"] = raw_data
-            self.app_state["data_map"] = {}
-            self.app_state["children_map"] = {}
-            self.app_state["root_ids"] = []
-            self.app_state["selected_node_id"] = None
-            self.app_state["edit_buffer"] = {}
-            self.app_state["is_dirty"] = False
-            
-            # データマップとツリー構造を構築
-            data_manager = self.app_state.get('data_manager')
-            if data_manager:
-                data_manager.build_data_map_and_tree()
-            
-            # UIの更新
-            if ui_manager:
-                ui_manager.update_tree_view()
-            
-            if ui_controls.get("detail_form_column"):
-                ui_controls["detail_form_column"].controls = [ft.Text(t("ui.select_node"))]
-                ui_controls["detail_form_column"].update()
-            
-            # ファイル名表示
-            if ui_controls.get("file_name_text"):
-                ui_controls["file_name_text"].value = os.path.basename(file_path)
-                ui_controls["file_name_text"].update()
-            
-            # UI状態を更新
-            if ui_state_manager:
-                ui_state_manager.set_file_loaded(file_path)
-            
-            # 成功メッセージ
-            if self.page:
-                NotificationSystem(self.page).show_success(t("notification.file_loaded").format(filename=os.path.basename(file_path)))
-            print(f"[FILE] Loaded file: {file_path}")
-            
-        except Exception as ex:
-            error_message = t("error.file_loading_error").format(error=str(ex))
-            if self.page:
-                NotificationSystem(self.page).show_error(error_message)
-            print(f"[ERROR] Error loading file: {ex}")
-            import traceback
-            traceback.print_exc()
 
 
 def create_analysis_manager(app_state: Dict[str, Any], ui_controls: Dict[str, Any], page: Optional[ft.Page] = None) -> AnalysisManager:

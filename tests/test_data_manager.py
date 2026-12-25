@@ -2,6 +2,7 @@
 test_data_manager.py
 DataManagerクラスのテストを行うモジュール
 """
+import asyncio
 import unittest
 import json
 import os
@@ -120,7 +121,7 @@ class TestDataManager(unittest.TestCase):
         self.app_state["analysis_manager"].mock_analysis_results = self.mock_analysis_results
         
         # ファイル読み込みを実行
-        result = self.data_manager.load_json_file(self.sample_file)
+        result = asyncio.run(self.data_manager.load_json_file(self.sample_file))
         
         # アサーション
         self.assertTrue(result)

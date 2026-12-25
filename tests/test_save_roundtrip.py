@@ -5,10 +5,11 @@
 ツリーやフォームの描画も保存結果に影響するため、アプリと同じマネージャーの組み合わせで動かす。
 """
 import json
-import threading
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
+from unittest.mock import patch
 
+import flet as ft
 import pytest
 
 from managers.analysis_manager import AnalysisManager
@@ -56,34 +57,37 @@ def walk(controls):
 class Editor:
     """画面操作に相当する処理をまとめて呼び出す"""
 
-    def __init__(self, folder):
+    def __init__(self, client, folder):
+        self.client = client
         self.folder = folder
+        self.event = SimpleNamespace(page=client.page)
         self.state = {
             "raw_data": None, "data_map": {}, "children_map": {}, "root_ids": [], "selected_node_id": None,
             "edit_buffer": {}, "is_dirty": False, "tree_drag_locked": False, "file_path": None,
         }
-        self.controls = {"tree_view": MagicMock(controls=[]), "detail_form_column": MagicMock(controls=[])}
+        self.controls = {"tree_view": ft.ListView(), "detail_form_column": ft.Column()}
+        client.page.add(*self.controls.values())
         for name, manager_class in MANAGERS.items():
-            self.state[name] = manager_class(self.state, self.controls, MagicMock())
+            self.state[name] = manager_class(self.state, self.controls, client.page)
 
     def open(self, data):
         path = self.folder / "in.json"
         path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-        self.state["data_manager"].load_json_file(str(path))
+        self.client.run(self.state["data_manager"].load_json_file(str(path)))
         return self
 
     def edit(self, node_id, **values):
         self.state["selected_node_id"] = node_id
         self.state["edit_buffer"] = values
         self.state["is_dirty"] = True
-        self.state["form_manager"].save_changes(MagicMock())
+        self.state["form_manager"].save_changes(self.event)
 
     def tree(self):
         """ツリーに表示される行を（階層, ラベル）の一覧で返す"""
         self.state["ui_manager"].update_tree_view()
         rows = [
-            control.content.controls for control in walk(self.controls["tree_view"].controls)
-            if str(getattr(control, "key", None)).startswith("tree_node_")
+            control.controls for control in walk(self.controls["tree_view"].controls)
+            if isinstance(control, ft.Row) and control.key
         ]
         return [(row[0].width // 20, row[2].value) for row in rows]
 
@@ -99,26 +103,24 @@ class Editor:
     def type(self, node_id, key_path, value):
         """フォームの入力欄に値を入れて確定する"""
         control = self.inputs(node_id)[key_path]
-        control.value = value
-        control.on_change(MagicMock(control=control))
-        self.state["form_manager"].save_changes(MagicMock())
+        self.client.type(control, value)
+        self.state["form_manager"].save_changes(self.event)
         return control
 
     def add(self, **values):
         self.state["edit_buffer"] = values
-        self.state["form_manager"].commit_new_node(MagicMock())
+        self.state["form_manager"].commit_new_node(self.event)
 
     def delete(self, node_id):
         self.state["data_manager"].delete_node(node_id)
         self.state["ui_manager"].update_tree_view()
 
     def drop(self, node_id, before=None, into=None):
-        event = MagicMock()
-        event.page.get_control.return_value.data = node_id
-        event.control.data = (
-            {"target_type": "parent", "parent_id": into} if into else {"target_type": "sibling", "before_id": before}
-        )
-        self.state["drag_drop_manager"].on_node_drop(event)
+        target = {"target_type": "parent", "parent_id": into} if into else {"target_type": "sibling", "before_id": before}
+        self.state["drag_drop_manager"].on_node_drop(SimpleNamespace(
+            page=self.client.page, src=ft.Draggable(content=ft.Container(), data=node_id),
+            control=ft.DragTarget(content=ft.Container(), data=target),
+        ))
 
     def saved(self):
         path = self.folder / "out.json"
@@ -127,8 +129,8 @@ class Editor:
 
 
 @pytest.fixture
-def editor(tmp_path):
-    return Editor(tmp_path)
+def editor(client, tmp_path):
+    return Editor(client, tmp_path)
 
 
 class TestUnedited:
@@ -356,9 +358,8 @@ class TestForm:
         editor.open([{"id": 1, "v": {}}])
         control = editor.inputs("1")["v"]
         for text, has_error in [('{"a"', True), ('{"a": 1}', False), ("12", True)]:
-            control.value = text
-            control.on_change(MagicMock(control=control))
-            assert bool(control.error_text) is has_error
+            editor.client.type(control, text)
+            assert bool(control.error) is has_error
 
     def test_inputs_have_no_key(self, editor):
         """入力欄やその親にkeyがあると、1文字入力するたびにフォーカスが外れる"""
@@ -367,7 +368,7 @@ class TestForm:
         editor.inputs("d")
 
         keyed = [control for control in walk(editor.controls["detail_form_column"].controls) if getattr(control, "key", None)]
-        assert [control.key for control in keyed] == ["field_address.city"]
+        assert [control.key.value for control in keyed] == ["field_address.city"]
         assert keyed[0].content is None
 
     def test_new_record_form(self, editor):
@@ -379,13 +380,13 @@ class TestForm:
     def test_new_record_without_id(self, editor):
         editor.open([{"name": "x", "price": 1}, {"name": "x", "price": 1}])
         editor.state["form_manager"].update_add_form()
-        editor.state["form_manager"].commit_new_node(MagicMock())
+        editor.state["form_manager"].commit_new_node(editor.event)
         assert editor.saved()[2] == {"name": "", "price": 0}
 
     def test_delete_list_item_in_new_record(self, editor):
         editor.open(FLAT)
         editor.state["edit_buffer"] = {"id": "e", "rows[0].n": 1, "rows[1].n": 2, "rows[2].n": 3}
-        editor.state["form_manager"].delete_list_item_in_add_mode(MagicMock(), "rows", 0)
+        editor.state["form_manager"].delete_list_item_in_add_mode(editor.event, "rows", 0)
         assert editor.state["edit_buffer"] == {"id": "e", "rows[0].n": 2, "rows[1].n": 3}
 
 
@@ -449,19 +450,18 @@ class TestInference:
 
 
 def test_search_runs_only_for_last_input(editor):
-    """Fletは1文字ごとのイベントを別々のスレッドで同時に処理する"""
+    """続けて入力した文字は、1文字ごとに別々のイベントとして届く"""
     editor.open(FLAT)
-    search = editor.state["search_manager"]
-    field = MagicMock()
+    search, client = editor.state["search_manager"], editor.client
+    client.page.add(search.create_search_ui())
     terms = []
     with patch.object(search, "perform_search", lambda: terms.append(search.search_term)):
-        threads = []
         for text in ["t", "to", "tok"]:
-            field.value = text
-            threads.append(threading.Thread(target=search.on_search_change, args=[MagicMock(control=field)]))
-            threads[-1].start()
-        for thread in threads:
-            thread.join()
+            client.session.apply_patch(search.search_field._i, {"value": text})
+            client.start(search.search_field, "change", text)
+            client.advance(0.1)
+        assert terms == []
+        client.advance(0.1)
     assert terms == ["tok"]
 
 

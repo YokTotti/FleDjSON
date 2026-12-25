@@ -6,11 +6,12 @@ FleDjSONのアプリケーション全体のUI状態を管理する
 複数のUIコンポーネント間の状態を一元管理し、状態の一貫性を保証する
 """
 import flet as ft
-from flet import Colors, Draggable, DragTarget, Icons, ControlEvent, Page, Ref, FilePickerResultEvent
+from flet import Colors, Draggable, DragTarget, Icons, ControlEvent, Page, Ref
 from typing import Optional, Dict, List, Any, Union, Tuple, Callable
 import json
 import os
 from collections import defaultdict
+from flet_utils import is_mounted
 from translation import t
 from notification_system import NotificationSystem
 
@@ -75,7 +76,7 @@ class UIStateManager:
     def _safe_update_control(self, control, control_name: str = "control"):
         """コントロールを安全に更新する(ページ追加チェック付き)"""
         try:
-            if hasattr(control, '_page') and control._page is not None:
+            if is_mounted(control):
                 control.update()
         except (AttributeError, RuntimeError, ValueError) as e:
             if "must be added to the page first" not in str(e):
@@ -233,7 +234,7 @@ class UIStateManager:
             # 新規追加ボタンの状態更新
             if "add_data_button" in self.ui_controls:
                 btn = self.ui_controls["add_data_button"]
-                btn.text = "追加モード中"
+                btn.content = "追加モード中"
                 btn.icon = Icons.CANCEL
                 btn.tooltip = "追加モードを終了"
                 self._safe_update_control(btn, "add_data_button")
@@ -255,7 +256,7 @@ class UIStateManager:
             # 新規追加ボタンを元に戻す
             if "add_data_button" in self.ui_controls:
                 btn = self.ui_controls["add_data_button"]
-                btn.text = "新規追加"
+                btn.content = "新規追加"
                 btn.icon = Icons.ADD
                 btn.tooltip = "新しいデータを追加"
                 self._safe_update_control(btn, "add_data_button")
@@ -370,41 +371,12 @@ class UIStateManager:
     # ----- UI状態に応じたメインウィンドウの制御 -----
     
     def ensure_main_content_visible(self):
-        """メインコンテンツエリアの表示状態を確認して設定する"""
-        # まず、app_stateの参照を確認
-        if "main_content_area" in self.app_state:
-            # Refオブジェクトとして保存されている場合
-            main_content = self.app_state["main_content_area"]
-            if main_content and hasattr(main_content, 'current'):
-                if main_content.current:
-                    print("[OK] main_content_area.current経由でメインコンテンツを表示設定")
-                    main_content.current.visible = True
-                    if self.page:
-                        self._safe_update_control(main_content.current, "main_content_area.current")
-                    return True
-                else:
-                    print(f"[WARNING] main_content_area.currentがNoneです")
-        
-        # pageからの検索を試みる
-        if self.page:
-            # IDによる検索
-            main_content = self.page.get_control("main_content_area")
-            if main_content:
-                print(f"[OK] ID検索でメインコンテンツを表示設定 (visible: {main_content.visible} -> True)")
-                main_content.visible = True
-                self._safe_update_control(main_content, "main_content")
-                return True
-            
-            # 全コントロールから検索
-            for control in self.page.controls:
-                if isinstance(control, ft.Container) and hasattr(control, 'id') and control.id == "main_content_area":
-                    print(f"[OK] ページ内検索でメインコンテンツを表示設定 (visible: {control.visible} -> True)")
-                    control.visible = True
-                    self._safe_update_control(control, "main_content_control")
-                    return True
-        
-        print("[WARNING] メインコンテンツエリアが見つかりませんでした")
-        return False
+        """メインコンテンツエリアが非表示なら表示する"""
+        main_content_ref = self.app_state.get("main_content_area")
+        main_content = main_content_ref.current if main_content_ref else None
+        if main_content and not main_content.visible:
+            main_content.visible = True
+            self._safe_update_control(main_content, "main_content_area")
     
     # ----- ノード選択状態とハイライト制御 -----
     
@@ -497,7 +469,7 @@ class UIStateManager:
         tree_view = self.ui_controls.get("tree_view")
         if tree_view and hasattr(tree_view, 'scroll_to'):
             try:
-                tree_view.scroll_to(key=f"tree_node_{node_id}", duration=300)
+                self.page.run_task(tree_view.scroll_to, scroll_key=f"tree_node_{node_id}", duration=300)
                 print(f"[SCROLL] ツリービューでノード '{node_id}' にスクロールしました")
             except (AttributeError, RuntimeError, ValueError) as e:
                 print(f"[WARNING] ツリービューのスクロールに失敗: {e}")
@@ -667,19 +639,16 @@ class UIStateManager:
             search_container.visible = True
             try:
                 # ページに追加されている場合のみ更新
-                if hasattr(search_container, '_page') and search_container._page is not None:
+                if is_mounted(search_container):
                     search_container.update()
                     # 検索UIが含まれるページセクションを更新
                     parent = search_container.parent
                     while parent and parent != self.app_state.get("page"):
-                        if hasattr(parent, '_page') and parent._page is not None:
+                        if is_mounted(parent):
                             parent.update()
                         parent = parent.parent if hasattr(parent, 'parent') else None
             except Exception as ex:
                 print(f"[WARNING] 検索UI更新エラー: {ex}")
-
-        # ツリービューを更新するフラグを設定
-        self.set_tree_view_dirty(True)
 
         # 各種フラグをリセット
         self.set_edit_mode(False)

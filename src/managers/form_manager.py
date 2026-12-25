@@ -13,10 +13,10 @@ import os
 import uuid
 import copy
 import re
-import threading
 from collections import Counter, defaultdict
 from managers.event_aware_manager import EventAwareManager
 from event_hub import EventHub, EventType
+from flet_utils import close_dialog, is_mounted
 from translation import t
 from notification_system import NotificationSystem
 
@@ -75,7 +75,6 @@ class FormManager(EventAwareManager):
         # 入力順序追跡用のマップを初期化(キーパスを入力順にマッピング)
         self._key_input_order = {}
         self._input_counter = 0  # 入力順序をカウントする変数
-        self._input_lock = threading.RLock()  # 入力イベントを1件ずつ処理するためのロック
 
         # コールバック関数の初期化
         self._on_save_callback = None
@@ -117,31 +116,31 @@ class FormManager(EventAwareManager):
         # 詳細フォームのボタンを更新
         if "detail_save_button" in self.ui_controls:
             save_btn = self.ui_controls["detail_save_button"]
-            if save_btn and hasattr(save_btn, 'text'):
-                save_btn.text = t("form.button.save_changes")
-                if save_btn.page:
+            if save_btn and hasattr(save_btn, 'content'):
+                save_btn.content = t("form.button.save_changes")
+                if is_mounted(save_btn):
                     save_btn.update()
         
         if "detail_cancel_button" in self.ui_controls:
             cancel_btn = self.ui_controls["detail_cancel_button"]
-            if cancel_btn and hasattr(cancel_btn, 'text'):
-                cancel_btn.text = t("form.button.cancel")
-                if cancel_btn.page:
+            if cancel_btn and hasattr(cancel_btn, 'content'):
+                cancel_btn.content = t("form.button.cancel")
+                if is_mounted(cancel_btn):
                     cancel_btn.update()
         
         if "detail_delete_button" in self.ui_controls:
             delete_btn = self.ui_controls["detail_delete_button"]
-            if delete_btn and hasattr(delete_btn, 'text'):
-                delete_btn.text = t("form.button.delete_node")
-                if delete_btn.page:
+            if delete_btn and hasattr(delete_btn, 'content'):
+                delete_btn.content = t("form.button.delete_node")
+                if is_mounted(delete_btn):
                     delete_btn.update()
         
         # 追加データボタンを更新
         if "add_data_button" in self.ui_controls:
             add_btn = self.ui_controls["add_data_button"]
-            if add_btn and hasattr(add_btn, 'text'):
-                add_btn.text = t("button.add")
-                if add_btn.page:
+            if add_btn and hasattr(add_btn, 'content'):
+                add_btn.content = t("button.add")
+                if is_mounted(add_btn):
                     add_btn.update()
 
     def _load_managers_from_app_state(self):
@@ -353,7 +352,7 @@ class FormManager(EventAwareManager):
                 # ui_controlsからボタンを取得、なければ新規作成
                 save_button = self.ui_controls.get("detail_save_button")
                 if not save_button:
-                    save_button = ft.ElevatedButton(
+                    save_button = ft.Button(
                         t("form.save_changes"),
                         icon=ft.Icons.SAVE,
                         on_click=self.save_changes,
@@ -362,7 +361,7 @@ class FormManager(EventAwareManager):
                     self.ui_controls["detail_save_button"] = save_button
                 else:
                     # 既存のボタンの設定を更新
-                    save_button.text = t("form.save_changes")
+                    save_button.content = t("form.save_changes")
                     save_button.icon = ft.Icons.SAVE
                     save_button.on_click = self.save_changes
                     save_button.disabled = not is_dirty
@@ -378,7 +377,7 @@ class FormManager(EventAwareManager):
                     self.ui_controls["detail_cancel_button"] = cancel_button
                 else:
                     # 既存のボタンの設定を更新
-                    cancel_button.text = t("form.cancel")
+                    cancel_button.content = t("form.cancel")
                     cancel_button.icon = ft.Icons.CANCEL_OUTLINED
                     cancel_button.on_click = self.cancel_changes
                     cancel_button.disabled = not is_dirty
@@ -398,7 +397,7 @@ class FormManager(EventAwareManager):
                     self.ui_controls["detail_delete_button"] = delete_button
                 else:
                     # 既存のボタンの設定を更新
-                    delete_button.text = t("form.delete_node")
+                    delete_button.content = t("form.delete_node")
                     delete_button.icon = ft.Icons.DELETE_OUTLINED
                     delete_button.on_click = self.show_delete_confirmation
                     if not hasattr(delete_button, 'style') or delete_button.style is None:
@@ -419,7 +418,7 @@ class FormManager(EventAwareManager):
                             alignment=ft.MainAxisAlignment.END,
                             spacing=10
                         ),
-                        margin=ft.margin.only(top=15)
+                        margin=ft.Margin.only(top=15)
                     )
                 )
                 save_button.visible = True
@@ -503,7 +502,7 @@ class FormManager(EventAwareManager):
             save_button.disabled = not is_dirty
             
             # ボタンがページに追加されているかを確認
-            if hasattr(save_button, 'page') and save_button.page is not None:
+            if is_mounted(save_button):
                 try:
                     save_button.update()
                 except Exception as ex:
@@ -511,7 +510,7 @@ class FormManager(EventAwareManager):
             else:
                 # ページに追加されていない場合は親コンテナを更新
                 parent_container = self.ui_controls.get("detail_form_column")
-                if parent_container and hasattr(parent_container, 'page') and parent_container.page is not None:
+                if parent_container and is_mounted(parent_container):
                     try:
                         parent_container.update()
                     except Exception as ex:
@@ -523,14 +522,14 @@ class FormManager(EventAwareManager):
             cancel_button.disabled = not is_dirty
             
             # ボタンがページに追加されているかを確認
-            if hasattr(cancel_button, 'page') and cancel_button.page is not None:
+            if is_mounted(cancel_button):
                 try:
                     cancel_button.update()
                 except Exception as ex:
                     print(f"[ERROR] Error updating cancel_button: {ex}")
         
         # delete_buttonがある場合に更新を確認(削除ボタンはis_dirtyに依存しない)
-        if delete_button and hasattr(delete_button, 'page') and delete_button.page is not None:
+        if delete_button and is_mounted(delete_button):
             try:
                 delete_button.update()
             except Exception as ex:
@@ -591,7 +590,7 @@ class FormManager(EventAwareManager):
             return
 
         try:
-            detail_form_column.scroll_to(key=f"field_{first_highlight_path}", duration=300)
+            self.page.run_task(detail_form_column.scroll_to, scroll_key=f"field_{first_highlight_path}", duration=300)
         except (AttributeError, RuntimeError, ValueError) as e:
             print(f"[WARNING] スクロールに失敗: {e}")
 
@@ -602,7 +601,7 @@ class FormManager(EventAwareManager):
         入力欄やその親にkeyを付けると、1文字入力するたびに部品が作り直されて
         フォーカスが外れるため、keyは目印専用の部品だけに付ける。
         """
-        return ft.Stack([ft.Container(key=f"field_{key_path}", height=1), control])
+        return ft.Stack([ft.Container(key=ft.ScrollKey(f"field_{key_path}"), height=1), control])
 
     @staticmethod
     def _get_field_type(value: Any, field_info: Optional[Dict]) -> str:
@@ -648,6 +647,7 @@ class FormManager(EventAwareManager):
         elif is_json:
             hint_text = t("form.dict_json_hint") if field_type == "dict" else t("form.list_json_hint")
 
+        border_color = highlight_style.get("border_color")
         return ft.TextField(
             label=label,
             value=text,
@@ -661,7 +661,7 @@ class FormManager(EventAwareManager):
             data={"path": key_path, "type": "json" if is_json else field_type, "is_id": is_id},
             on_change=self.on_id_field_change if is_id else self.on_form_field_change,
             bgcolor=highlight_style.get("bgcolor"),
-            border_color=highlight_style.get("border_color"),
+            border=ft.OutlineInputBorder(side=ft.BorderSide(1, border_color)) if border_color else None,
         )
 
     def _build_list_item_input(self, items: List[Any], index: int, key_path: str,
@@ -745,7 +745,7 @@ class FormManager(EventAwareManager):
                     content=header_content,
                     on_click=toggle_expansion_func,
                     ink=True,
-                    border_radius=ft.border_radius.all(4),
+                    border_radius=ft.BorderRadius.all(4),
                     bgcolor=highlight_style.get("bgcolor") if is_highlighted else None,
                 )
                 expansion_panel = ft.ExpansionPanelList(
@@ -757,7 +757,7 @@ class FormManager(EventAwareManager):
                             header=clickable_header,
                             content=ft.Container(
                                 content=ft.Column(nested_controls, spacing=8),
-                                padding=ft.padding.only(left=10, top=5, bottom=5)
+                                padding=ft.Padding.only(left=10, top=5, bottom=5)
                             ),
                             bgcolor=Colors.with_opacity(0.03, Colors.ON_SURFACE_VARIANT),
                             expanded=True,  # デフォルトで展開
@@ -769,7 +769,7 @@ class FormManager(EventAwareManager):
                 if is_highlighted:
                     control_to_add = self._mark_highlighted(ft.Container(
                         content=expansion_panel,
-                        border=ft.border.all(highlight_style.get("border_width", 2),
+                        border=ft.Border.all(highlight_style.get("border_width", 2),
                                             highlight_style.get("border_color", Colors.AMBER)),
                         border_radius=5,
                         data={"path": current_key_path, "highlighted": True}
@@ -806,10 +806,10 @@ class FormManager(EventAwareManager):
                         list_items_controls.append(
                             ft.Container(
                                 content=ft.Column(nested_item_controls, spacing=5),
-                                padding=ft.padding.only(left=15),
-                                border=ft.border.all(item_border_width, item_border_color),
+                                padding=ft.Padding.only(left=15),
+                                border=ft.Border.all(item_border_width, item_border_color),
                                 border_radius=5,
-                                margin=ft.margin.only(bottom=10),
+                                margin=ft.Margin.only(bottom=10),
                                 bgcolor=item_highlight_style.get("bgcolor") if is_item_highlighted else None,
                                 data={"path": item_prefix, "highlighted": is_item_highlighted}
                             )
@@ -850,7 +850,7 @@ class FormManager(EventAwareManager):
                     content=header_content,
                     on_click=toggle_expansion_func,
                     ink=True,
-                    border_radius=ft.border_radius.all(4),
+                    border_radius=ft.BorderRadius.all(4),
                     bgcolor=highlight_style.get("bgcolor") if is_highlighted else None,
                 )
                 expansion_panel = ft.ExpansionPanelList(
@@ -865,7 +865,7 @@ class FormManager(EventAwareManager):
                                     list_items_controls + [add_item_button],
                                     spacing=5
                                 ),
-                                padding=ft.padding.only(left=10, top=5, bottom=5)
+                                padding=ft.Padding.only(left=10, top=5, bottom=5)
                             ),
                             bgcolor=Colors.with_opacity(0.03, Colors.ON_SURFACE_VARIANT),
                             expanded=True,  # デフォルトで展開
@@ -877,7 +877,7 @@ class FormManager(EventAwareManager):
                 if is_highlighted:
                     control_to_add = self._mark_highlighted(ft.Container(
                         content=expansion_panel,
-                        border=ft.border.all(highlight_style.get("border_width", 2),
+                        border=ft.Border.all(highlight_style.get("border_width", 2),
                                             highlight_style.get("border_color", Colors.AMBER)),
                         border_radius=5,
                         data={"path": current_key_path, "highlighted": True}
@@ -900,7 +900,7 @@ class FormManager(EventAwareManager):
                     control_to_add = self._mark_highlighted(ft.Container(
                         content=checkbox,
                         bgcolor=highlight_style.get("bgcolor"),
-                        border=ft.border.all(highlight_style.get("border_width", 2),
+                        border=ft.Border.all(highlight_style.get("border_width", 2),
                                             highlight_style.get("border_color", Colors.AMBER)),
                         border_radius=5,
                         padding=5,
@@ -1136,7 +1136,7 @@ class FormManager(EventAwareManager):
                         ft.Text(t("form.new_node_title"), size=20, weight=ft.FontWeight.BOLD),
                         ft.Text(t("form.new_node_description"), size=14),
                     ]),
-                    margin=ft.margin.only(bottom=15)
+                    margin=ft.Margin.only(bottom=15)
                 )
             )
             
@@ -1145,7 +1145,7 @@ class FormManager(EventAwareManager):
             controls.extend(form_controls)
 
             # 追加・キャンセルボタン
-            save_button = ft.ElevatedButton(
+            save_button = ft.Button(
                 t("form.add_item"),
                 icon=ft.Icons.ADD,
                 on_click=self.commit_new_node
@@ -1168,7 +1168,7 @@ class FormManager(EventAwareManager):
                         alignment=ft.MainAxisAlignment.END,
                         spacing=10
                     ),
-                    margin=ft.margin.only(top=15)
+                    margin=ft.Margin.only(top=15)
                 )
             )
             
@@ -1288,9 +1288,9 @@ class FormManager(EventAwareManager):
                     )
                 ]
             ),
-            margin=ft.margin.only(top=20, bottom=10),
+            margin=ft.Margin.only(top=20, bottom=10),
             padding=10,
-            border=ft.border.all(1, Colors.OUTLINE),
+            border=ft.Border.all(1, Colors.OUTLINE),
             border_radius=5
         )
         form_items.append(add_field_section)
@@ -1299,7 +1299,7 @@ class FormManager(EventAwareManager):
         button_container = ft.Container(
             content=ft.Row(
                 [
-                    ft.ElevatedButton(
+                    ft.Button(
                         "追加",
                         icon=ft.Icons.ADD,
                         on_click=self.commit_new_node,
@@ -1314,7 +1314,7 @@ class FormManager(EventAwareManager):
                 alignment=ft.MainAxisAlignment.START,
                 spacing=10
             ),
-            margin=ft.margin.only(top=20)
+            margin=ft.Margin.only(top=20)
         )
         
         form_items.append(button_container)
@@ -1522,7 +1522,7 @@ class FormManager(EventAwareManager):
                         ft.Text(t("form.new_node_title"), size=20, weight=ft.FontWeight.BOLD),
                         ft.Text(t("form.new_node_description"), size=14),
                     ]),
-                    margin=ft.margin.only(bottom=15)
+                    margin=ft.Margin.only(bottom=15)
                 )
             )
 
@@ -1531,7 +1531,7 @@ class FormManager(EventAwareManager):
             controls.extend(form_controls)
 
             # 追加・キャンセルボタン
-            save_button = ft.ElevatedButton(
+            save_button = ft.Button(
                 t("form.add_item"),
                 icon=ft.Icons.ADD,
                 on_click=self.commit_new_node
@@ -1554,7 +1554,7 @@ class FormManager(EventAwareManager):
                         alignment=ft.MainAxisAlignment.END,
                         spacing=10
                     ),
-                    margin=ft.margin.only(top=15)
+                    margin=ft.Margin.only(top=15)
                 )
             )
 
@@ -1606,11 +1606,6 @@ class FormManager(EventAwareManager):
         else:
             # フォールバック
             self.app_state["add_mode"] = new_mode
-        
-        # UIコントロールの状態を更新
-        if "add_data_button" in self.ui_controls and self.ui_controls["add_data_button"]:
-            self.ui_controls["add_data_button"].selected = new_mode
-            self.ui_controls["add_data_button"].update()
         
         # エディットバッファをクリア
         self.app_state["edit_buffer"] = {}
@@ -1692,7 +1687,7 @@ class FormManager(EventAwareManager):
                     alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                     vertical_alignment=ft.CrossAxisAlignment.START
                 ),
-                padding=ft.padding.only(bottom=5)
+                padding=ft.Padding.only(bottom=5)
             )
 
             control_to_add = None
@@ -1710,7 +1705,7 @@ class FormManager(EventAwareManager):
                     content=header_content,
                     on_click=toggle_expansion_func,
                     ink=True,
-                    border_radius=ft.border_radius.all(4),
+                    border_radius=ft.BorderRadius.all(4),
                 )
                 control_to_add = ft.ExpansionPanelList(
                     expand_icon_color=Colors.with_opacity(0.5, Colors.ON_SURFACE),
@@ -1721,7 +1716,7 @@ class FormManager(EventAwareManager):
                             header=clickable_header,
                             content=ft.Container(
                                 content=ft.Column(nested_controls, spacing=8),
-                                padding=ft.padding.only(left=10, top=5, bottom=5)
+                                padding=ft.Padding.only(left=10, top=5, bottom=5)
                             ),
                             bgcolor=Colors.with_opacity(0.03, Colors.ON_SURFACE_VARIANT),
                             expanded=True,  # デフォルトで展開
@@ -1751,10 +1746,10 @@ class FormManager(EventAwareManager):
                         list_items_controls.append(
                             ft.Container(
                                 content=ft.Column(nested_item_controls, spacing=5),
-                                padding=ft.padding.only(left=15),
-                                border=ft.border.all(1, Colors.OUTLINE_VARIANT),
+                                padding=ft.Padding.only(left=15),
+                                border=ft.Border.all(1, Colors.OUTLINE_VARIANT),
                                 border_radius=5,
-                                margin=ft.margin.only(bottom=10)
+                                margin=ft.Margin.only(bottom=10)
                             )
                         )
                     else:
@@ -1788,7 +1783,7 @@ class FormManager(EventAwareManager):
                     content=header_content,
                     on_click=toggle_expansion_func,
                     ink=True,
-                    border_radius=ft.border_radius.all(4),
+                    border_radius=ft.BorderRadius.all(4),
                 )
                 control_to_add = ft.ExpansionPanelList(
                     expand_icon_color=Colors.with_opacity(0.5, Colors.ON_SURFACE),
@@ -1802,7 +1797,7 @@ class FormManager(EventAwareManager):
                                     list_items_controls + [add_item_button],
                                     spacing=5
                                 ),
-                                padding=ft.padding.only(left=10, top=5, bottom=5)
+                                padding=ft.Padding.only(left=10, top=5, bottom=5)
                             ),
                             bgcolor=Colors.with_opacity(0.03, Colors.ON_SURFACE_VARIANT),
                             expanded=True,  # デフォルトで展開
@@ -1852,12 +1847,7 @@ class FormManager(EventAwareManager):
         Args:
             e: コントロールイベント
         """
-        # Fletはイベントごとに別のスレッドで処理するため、古い入力で上書きしないよう1件ずつ処理する
-        with self._input_lock:
-            self._apply_field_change(e.control)
-
-    def _apply_field_change(self, control: ft.Control) -> None:
-        """入力欄の現在の値を edit_buffer に記録する"""
+        control = e.control
         field_data = control.data
         new_value = control.value
 
@@ -1877,7 +1867,7 @@ class FormManager(EventAwareManager):
                 is_valid = new_value is None or isinstance(new_value, (dict, list))
             except ValueError:
                 is_valid = False
-            control.error_text = None if is_valid else t("error.invalid_format").format(type="JSON")
+            control.error = None if is_valid else t("error.invalid_format").format(type="JSON")
             control.update()
             if not is_valid:
                 self.app_state["edit_buffer"].pop(key_path, None)
@@ -1934,11 +1924,6 @@ class FormManager(EventAwareManager):
         Args:
             e: コントロールイベント
         """
-        with self._input_lock:
-            self._apply_id_change(e)
-
-    def _apply_id_change(self, e: ft.ControlEvent) -> None:
-        """入力欄のIDを確認して edit_buffer に記録する"""
         # 変更を edit_buffer に記録するのみ。実際のデータ更新は save_changes で行う。
         control = e.control
         field_data = control.data
@@ -1994,16 +1979,16 @@ class FormManager(EventAwareManager):
 
             # IDの重複チェック(リアルタイム) - オプションでエラー表示
             if new_id_str != current_node_id and new_id_str in self.app_state["data_map"]:
-                control.error_text = t("error.id_already_used").format(id=new_id_str)
+                control.error = t("error.id_already_used").format(id=new_id_str)
             else:
-                control.error_text = None # エラー解除
+                control.error = None # エラー解除
             control.update()
 
         except ValueError:
             # 変換エラー時はバッファには文字列のまま入れ、エラー表示
             print(f"[WARNING] Invalid ID format entered: '{new_value_str}' for type {original_type_name}")
             new_value = new_value_str # バッファには元の文字列を入れる
-            control.error_text = t("error.invalid_format").format(type=original_type_name)
+            control.error = t("error.invalid_format").format(type=original_type_name)
             control.update()
 
         # edit_buffer に変更を記録
@@ -2033,12 +2018,12 @@ class FormManager(EventAwareManager):
         while controls:
             control = controls.pop()
             if isinstance(control, ft.Control):
-                if getattr(control, "error_text", None):
-                    return f"{control.label}: {control.error_text}"
+                if getattr(control, "error", None):
+                    return f"{control.label}: {control.error}"
                 controls += [*(getattr(control, "controls", None) or []), getattr(control, "content", None)]
         return None
 
-    def save_changes(self, e: ft.ControlEvent) -> bool:
+    def save_changes(self, e: ft.ControlEvent, notify_success: bool = True) -> bool:
         """
         詳細フォームの変更を edit_buffer に基づいて data_map と raw_data に適用する
 
@@ -2046,6 +2031,7 @@ class FormManager(EventAwareManager):
 
         Args:
             e: コントロールイベント
+            notify_success: 反映したことを通知するかどうか。続けてファイルに保存するときはFalse
 
         Returns:
             bool: 入力中の変更が残っていなければTrue
@@ -2058,8 +2044,7 @@ class FormManager(EventAwareManager):
             NotificationSystem(page).show_info(t("error.no_changes_to_save"))
             return True
 
-        with self._input_lock:
-            applied, update_errors = self.apply_edit_buffer_to_data()
+        applied, update_errors = self.apply_edit_buffer_to_data()
         if not applied:
             NotificationSystem(page).show_error(" ".join(update_errors.values()))
             return False
@@ -2102,7 +2087,8 @@ class FormManager(EventAwareManager):
         # 結果を通知
         if not update_errors:
             print("[OK] Changes saved successfully.")
-            NotificationSystem(page).show_success(t("notification.changes_saved"))
+            if notify_success:
+                NotificationSystem(page).show_success(t("notification.changes_saved"))
         else:
             print(f"[WARNING] Changes saved with {len(update_errors)} errors.")
             error_keys = ", ".join(update_errors.keys())
@@ -2794,11 +2780,6 @@ class FormManager(EventAwareManager):
             else:
                 print("[WARNING] SearchManagerが見つからないため、検索インデックスの更新をスキップ")
 
-            # ボタンの状態を更新
-            if "add_data_button" in self.ui_controls and self.ui_controls["add_data_button"]:
-                self.ui_controls["add_data_button"].selected = False
-                self.ui_controls["add_data_button"].update()
-
             # 完了通知
             NotificationSystem(page).show_success(t("notification.node_added_success").format(id=node_id_str))
             print(f"[OK] Successfully added new node with ID: {node_id_str}")
@@ -2876,7 +2857,7 @@ class FormManager(EventAwareManager):
                        size=12, color=ft.Colors.RED),
                 ft.Container(height=20),  # スペーサー
                 ft.Row([
-                    ft.ElevatedButton(
+                    ft.Button(
                         t("dialog.delete_button"),
                         icon=ft.Icons.DELETE_FOREVER,
                         on_click=self._delete_node,
@@ -2894,7 +2875,7 @@ class FormManager(EventAwareManager):
             ]),
             padding=20,
             margin=10,
-            border=ft.border.all(2, ft.Colors.RED),
+            border=ft.Border.all(2, ft.Colors.RED),
             border_radius=10
         )
 
@@ -2968,8 +2949,8 @@ class FormManager(EventAwareManager):
             key_path: 削除するフィールドのキーパス
             key: 削除するフィールドのキー名
         """
-        def close_dialog(dialog_result):
-            e.page.close(dialog)
+        def answer(dialog_result):
+            close_dialog(dialog)
 
             # 確認している間に、別のファイルを開くなどして追加モードが終わっていることがある
             if dialog_result and self.app_state.get("add_mode"):
@@ -2979,13 +2960,13 @@ class FormManager(EventAwareManager):
             title=ft.Text(t("dialog.field_delete_title")),
             content=ft.Text(t("dialog.field_delete_message").format(field=key)),
             actions=[
-                ft.TextButton(t("dialog.yes"), on_click=lambda _: close_dialog(True)),
-                ft.TextButton(t("dialog.no"), on_click=lambda _: close_dialog(False)),
+                ft.TextButton(t("dialog.yes"), on_click=lambda _: answer(True)),
+                ft.TextButton(t("dialog.no"), on_click=lambda _: answer(False)),
             ],
             actions_alignment=ft.MainAxisAlignment.END,
         )
 
-        e.page.open(dialog)
+        self.page.show_dialog(dialog)
 
     def delete_field(self, e: ft.ControlEvent, key_path: str, key: str):
         """
@@ -3012,13 +2993,13 @@ class FormManager(EventAwareManager):
             self.update_add_form(keep_buffer=True)
 
             # フィールド削除通知
-            NotificationSystem(e.page).show_info(t("notification.field_deleted").format(field=key))
+            NotificationSystem(self.page).show_info(t("notification.field_deleted").format(field=key))
 
         except Exception as ex:
             print(f"[ERROR] Error deleting field: {ex}")
             import traceback
             print(traceback.format_exc())
-            NotificationSystem(e.page).show_error(t("notification.field_delete_failed").format(error=str(ex)))
+            NotificationSystem(self.page).show_error(t("notification.field_delete_failed").format(error=str(ex)))
 
     def _on_add_field_click(self, e):
         """新規フィールド追加ボタンのクリックハンドラ"""

@@ -14,7 +14,7 @@ DATA = {
 
 
 @pytest.fixture
-def ui():
+def ui(without_page):
     app_state = {
         "raw_data": list(DATA.values()), "data_map": DATA, "children_map": {"1": ["2", "3"]}, "root_ids": ["1"],
         "id_key": "id", "label_key": "name", "selected_node_id": None, "tree_drag_locked": True,
@@ -24,8 +24,8 @@ def ui():
         },
     }
     controls = {
-        "tree_view": ft.Column(), "detail_form_column": ft.Column(), "detail_save_button": ft.ElevatedButton(),
-        "detail_cancel_button": ft.TextButton(), "detail_delete_button": ft.ElevatedButton(),
+        "tree_view": ft.Column(), "detail_form_column": ft.Column(), "detail_save_button": ft.Button(),
+        "detail_cancel_button": ft.TextButton(), "detail_delete_button": ft.Button(),
     }
     return UIManager(app_state, controls, MagicMock())
 
@@ -41,7 +41,7 @@ def test_display_label(ui, label_key, record, expected):
 
 
 def is_row(control):
-    return str(getattr(control, "key", None)).startswith("tree_node_")
+    return isinstance(control, ft.Container) and isinstance(control.content, ft.Row)
 
 
 def tree_rows(tiles):
