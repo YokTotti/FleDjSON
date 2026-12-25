@@ -122,7 +122,6 @@ class TranslationSystem:
             
             # エラーメッセージ
             "error.file_not_selected": {"ja": "JSONファイルを選択してから新規追加を行ってください", "en": "Please select a JSON file before adding new data"},
-            "error.id_already_used": {"ja": "このIDは既に使用されています", "en": "This ID is already in use"},
             "error.invalid_format": {"ja": "無効な形式 ({type}型)", "en": "Invalid format ({type} type)"},
             "error.no_changes_to_save": {"ja": "保存する変更がありません", "en": "No changes to save"},
             "error.no_node_selected": {"ja": "エラー: ノードが選択されていません", "en": "Error: No node selected"},
@@ -198,6 +197,8 @@ class TranslationSystem:
             "notification.file_save_error": {"ja": "ファイルの保存中にエラーが発生しました", "en": "An error occurred while saving the file"},
             "notification.file_saved": {"ja": "ファイルを保存しました: {filename}", "en": "File saved: {filename}"},
             "notification.file_save_failed": {"ja": "ファイルの保存に失敗しました: {error}", "en": "Failed to save file: {error}"},
+            "notification.tree_changed_retry": {"ja": "入力中の変更を確定してツリーが変わりました。もう一度操作してください", "en": "Applying your edit changed the tree. Please try again"},
+            "notification.backup_failed": {"ja": "上書きする前のファイルのバックアップを作成できませんでした: {error}", "en": "Could not back up the overwritten file: {error}"},
             "notification.file_save_skipped": {"ja": "別のファイルを開く操作をしたため、保存しませんでした", "en": "Not saved because another file was selected to open"},
             "notification.file_loaded": {"ja": "ファイル '{filename}' を読み込みました", "en": "File '{filename}' loaded"},
             "notification.no_data_to_add": {"ja": "追加するデータがありません", "en": "No data to add"},
@@ -253,6 +254,8 @@ class TranslationSystem:
             "dialog.delete_button": {"ja": "はい、削除します", "en": "Yes, Delete"},
             "dialog.unsaved_changes": {"ja": "未保存の変更", "en": "Unsaved Changes"},
             "dialog.unsaved_changes_message": {"ja": "保存されていない変更があります。保存しますか？", "en": "You have unsaved changes. Do you want to save them?"},
+            "dialog.discard_changes_message": {"ja": "ファイルに保存していない変更があります。破棄して別のファイルを開きますか？", "en": "You have changes that are not saved to the file. Discard them and open another file?"},
+            "dialog.discard_button": {"ja": "破棄して開く", "en": "Discard and Open"},
             "dialog.save_as_title": {"ja": "名前を付けて保存", "en": "Save As"},
             "dialog.open_file": {"ja": "JSONファイルを開く", "en": "Open JSON File"},
             "dialog.confirm_save": {"ja": "保存の確認", "en": "Confirm Save"},
@@ -336,6 +339,7 @@ class TranslationSystem:
             "event.error_recovery": {"ja": "エラー回復が{status}されました", "en": "Error recovery {status}"},
             "dialog.save_question": {"ja": "ファイル '{filename}' に保存しますか？", "en": "Save to file '{filename}'?"},
             "error.node_not_found_detail": {"ja": "ノードデータが見つかりません (ID: {id})", "en": "Node data not found (ID: {id})"},
+            "error.finish_adding_first": {"ja": "追加中のノードがあります。追加するか取り消してから保存してください", "en": "A new node is being added. Add or cancel it before saving"},
             "error.id_already_exists": {"ja": "ID '{id}' は既に使用されています", "en": "ID '{id}' is already in use"},
             
             # チェックボックス

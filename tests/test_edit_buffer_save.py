@@ -230,8 +230,8 @@ class TestEditBufferSave:
         
         # Verify failure
         assert success is False
-        assert "id" in errors
-        assert "既に使用されています" in errors["id"]
+        assert "item2" in errors["general"]
+        assert "既に使用されています" in errors["general"]
         
         # Verify no changes were made
         assert app_state["selected_node_id"] == "item1"

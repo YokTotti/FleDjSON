@@ -11,11 +11,15 @@ from typing import Optional, Any, Dict, List, Set, Union, Tuple, Callable
 import json
 import os
 import copy
+import errno
+import hashlib
 import math
 import time
 from datetime import datetime
 import re
+import shutil
 import traceback
+import uuid
 from collections import defaultdict
 
 # 最適化モジュールをインポート
@@ -57,6 +61,7 @@ class DataManager:
             page (ft.Page, optional): Fletページオブジェクト
         """
         self.app_state = app_state
+        self._saved_fingerprint: Optional[bytes] = None  # 最後に読み込んだ、または保存したときの内容
         self.ui_controls = ui_controls
         self.page = page or app_state.get("page")
         
@@ -278,6 +283,7 @@ class DataManager:
             
             # データマップとツリー構造を構築
             self.build_data_map_and_tree()
+            self.mark_saved()
             
             # データマップ構築後に解析結果をUIに表示
             if analysis_manager and "analysis_results" in self.app_state:
@@ -398,12 +404,10 @@ class DataManager:
             # 保存前に空のテンプレートアイテムを削除
             clean_data = self.remove_template_items(self.app_state["raw_data"])
             
-            # 変換に失敗したときに既存のファイルを壊さないよう、開く前に文字列にする
-            text = json.dumps(clean_data, ensure_ascii=False, indent=2)
-            with open(file_path, 'w', encoding='utf-8') as f:
-                f.write(text)
+            self._write_file(file_path, json.dumps(clean_data, ensure_ascii=False, indent=2))
             
             self.app_state["current_file"] = file_path
+            self.mark_saved()
             
             # ノード削除フラグをリセット（重要）
             self.app_state["node_deleted_since_last_save"] = False
@@ -425,6 +429,49 @@ class DataManager:
             NotificationSystem(self.page).show_error(t("notification.file_save_failed").format(error=str(e)))
             return False
     
+    def _fingerprint(self) -> bytes:
+        """データの内容が変わったかどうかを調べるための値を返す"""
+        return hashlib.sha256(json.dumps(self.app_state.get("raw_data")).encode()).digest()
+
+    def mark_saved(self) -> None:
+        """今のデータを、ファイルと同じ内容として記録する"""
+        self._saved_fingerprint = self._fingerprint()
+
+    def has_unsaved_data(self) -> bool:
+        """ファイルに保存していない変更がデータにあるかどうかを返す"""
+        return self._saved_fingerprint is not None and self._saved_fingerprint != self._fingerprint()
+
+    @staticmethod
+    def _write_file(file_path: str, text: str) -> None:
+        """
+        ファイルに書き込む。途中で失敗しても、既存のファイルは元の内容のまま残す
+
+        Args:
+            file_path: 書き込み先のファイルパス
+            text: 書き込む内容
+        """
+        data = text.encode('utf-8')
+        target = os.path.realpath(file_path)  # シンボリックリンクは残し、リンク先を書き換える
+        exists = os.path.exists(target)
+        if exists and not os.access(target, os.W_OK):
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), file_path)
+
+        # 同じフォルダの一時ファイルに書き終えてから差し替える
+        temp_path = os.path.join(os.path.dirname(target), f".{uuid.uuid4().hex}.tmp")
+        try:
+            with open(temp_path, 'xb') as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            if exists:
+                shutil.copystat(target, temp_path)
+                os.utime(temp_path)
+            os.replace(temp_path, target)
+        except BaseException:
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+            raise
+
     @performance_log(label="Build Data Map and Tree")
     def build_data_map_and_tree(self) -> bool:
         """
@@ -486,36 +533,9 @@ class DataManager:
                 self._set_loading_state(False)
                 return True
 
-            # データマップとルートIDsをクリア
-            self.app_state["data_map"] = {}
-            self.app_state["children_map"] = {}
-            self.app_state["root_ids"] = []
-            all_child_ids = set()
-
-            # データマップを構築
-            for item in records:
-                if isinstance(item, dict) and id_key in item:
-                    item_id = str(item[id_key])
-                    # コピーせずに元データを参照し、編集がそのまま保存対象に反映されるようにする
-                    self.app_state["data_map"][item_id] = item
-
-                    # children_map の構築
-                    if children_key and children_key in item and isinstance(item[children_key], list):
-                        child_ids = [str(c_id) for c_id in item[children_key] if c_id is not None]
-                        self.app_state["children_map"][item_id] = child_ids
-                        all_child_ids.update(child_ids)
-                else:
-                    logger.warning(f"Skipping item due to missing ID key ('{id_key}') or not a dict: {item}")
-
-            # どのノードの子でもないノードをルートとし、すべてのノードをツリーに表示する
-            self.app_state["root_ids"] = [node_id for node_id in self.app_state["data_map"] if node_id not in all_child_ids]
-            self._cut_cycles()
+            self._build_linked_view()
             self.app_state["depth_key"] = self._find_depth_key(analysis["field_details"])
 
-            # 元のデータ順を保持するようにソート
-            original_order_map = {str(item.get(id_key)): index for index, item in enumerate(records) if isinstance(item, dict) and id_key in item}
-            self.app_state["root_ids"].sort(key=lambda root_id: original_order_map.get(root_id, float('inf')))
-            
             logger.info(f"Loaded {len(self.app_state['data_map'])} items into data_map.")
             logger.info(f"Identified {len(self.app_state['root_ids'])} root nodes: {self.app_state['root_ids'][:5]}...")
             logger.info(f"Built children map for {len(self.app_state['children_map'])} parents.")
@@ -533,6 +553,43 @@ class DataManager:
             logger.debug(traceback.format_exc())
             return False
     
+    def _build_linked_view(self) -> None:
+        """レコードをIDで一覧にし、子リストのIDからツリーを作る"""
+        id_key = self.app_state["id_key"]
+        children_key = self.app_state["children_key"]
+        data_map: Dict[str, Any] = {}
+        children_map: Dict[str, List[str]] = {}
+        for item in self._records():
+            if isinstance(item, dict) and id_key in item:
+                item_id = str(item[id_key])
+                # コピーせずに元データを参照し、編集がそのまま保存対象に反映されるようにする
+                data_map[item_id] = item
+                if children_key and isinstance(item.get(children_key), list):
+                    children_map[item_id] = [str(child_id) for child_id in item[children_key] if child_id is not None]
+            else:
+                logger.warning(f"Skipping item due to missing ID key ('{id_key}') or not a dict: {item}")
+
+        # どのノードの子でもないノードをルートとし、すべてのノードをツリーに表示する
+        child_ids = set().union(*children_map.values())
+        self.app_state["data_map"] = data_map
+        self.app_state["children_map"] = children_map
+        self.app_state["root_ids"] = [node_id for node_id in data_map if node_id not in child_ids]
+        self._cut_cycles()
+        # 循環から戻したノードも、元のデータ順に並べる
+        order = {node_id: index for index, node_id in enumerate(data_map)}
+        self.app_state["root_ids"].sort(key=order.__getitem__)
+
+    def refresh_links(self) -> None:
+        """子リストのIDを編集した後に、ツリーの親子関係を作り直す"""
+        if self._nested_view:
+            return
+        selected_id = self.app_state.get("selected_node_id")
+        selected = self.app_state["data_map"].get(selected_id)
+        self._build_linked_view()
+        if selected is not None:
+            # レコードの内側の要素は、ツリーを描き直すまで登録されない
+            self.app_state["data_map"].setdefault(selected_id, selected)
+
     def _records(self) -> List[Any]:
         """raw_dataをレコードのリストとして返す（単一オブジェクトの場合は1件のリスト）"""
         raw_data = self.app_state.get("raw_data")

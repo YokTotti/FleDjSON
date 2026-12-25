@@ -17,11 +17,13 @@ from debug_control import print_init
 from typing import Optional, Dict, List, Any, Union, Tuple, Callable
 import os
 import json
+import shutil
 import sys
 import threading
 import time
 from collections import defaultdict
 from enum import Enum
+from types import SimpleNamespace
 
 # マネージャークラスのインポート
 from managers import (
@@ -159,10 +161,10 @@ class FleDjSONApp:
         self.page.title = "FleDjSON"
         self.page.theme_mode = ThemeMode.SYSTEM
         self.page.padding = 10
-        self.page.window_width = 1280
-        self.page.window_height = 800
-        self.page.window_min_width = 800
-        self.page.window_min_height = 600
+        self.page.window.width = 1280
+        self.page.window.height = 800
+        self.page.window.min_width = 800
+        self.page.window.min_height = 600
         
         # アプリケーションアイコンの設定
         # PyInstallerとFletビルドの両方に対応
@@ -590,12 +592,39 @@ class FleDjSONApp:
         if not e.files or len(e.files) == 0:
             return
 
+        file_path = e.files[0].path
+        with self._file_lock:  # 保存中なら、終わってから調べる
+            unsaved = self.app_state.get("is_dirty") or self.managers["data_manager"].has_unsaved_data()
+        if unsaved:
+            self._confirm_discard(lambda: self._open_selected_file(file_path))
+        else:
+            self._open_selected_file(file_path)
+
+    def _open_selected_file(self, file_path: str):
+        """ファイルを開く。開いている間は保存を受け付けない"""
         with self._file_lock:
             self._opening_file = True
             try:
-                self._open_file(e.files[0].path)
+                self._open_file(file_path)
             finally:
                 self._opening_file = False
+
+    def _confirm_discard(self, action: Callable[[], None]):
+        """保存していない変更を破棄してよいか確認し、よければactionを実行する"""
+        def handle_discard(e):
+            self.page.close(dialog)
+            action()
+
+        dialog = ft.AlertDialog(
+            modal=True,
+            title=ft.Text(t("dialog.unsaved_changes")),
+            content=ft.Text(t("dialog.discard_changes_message")),
+            actions=[
+                ft.TextButton(t("dialog.cancel_button"), on_click=lambda e: self.page.close(dialog)),
+                ft.TextButton(t("dialog.discard_button"), on_click=handle_discard),
+            ],
+        )
+        self.page.open(dialog)
 
     @with_error_handling(
         category=ErrorCategory.FILE_IO, 
@@ -748,6 +777,9 @@ class FleDjSONApp:
     )
     def _save_as(self, file_path: str):
         """名前を付けて保存する"""
+        if not self._apply_pending_edit():
+            return
+
         # FeedbackManagerを取得
         feedback_manager = self.managers.get("feedback_manager")
         # ErrorHandlerを取得
@@ -823,16 +855,16 @@ class FleDjSONApp:
                     # バックアップの作成（既存ファイルの場合）
                     if os.path.exists(file_path):
                         backup_dir = os.path.join(os.path.dirname(os.path.dirname(file_path)), "backup")
-                        os.makedirs(backup_dir, exist_ok=True)
-                        
                         timestamp = time.strftime("%Y%m%d_%H%M%S")
                         backup_file = os.path.join(backup_dir, f"{os.path.basename(file_path)}.{timestamp}.bak")
-                        import shutil
-                        shutil.copy2(file_path, backup_file)
-                        
-                        # バックアップ作成ログ
-                        if error_handler and hasattr(error_handler, 'logger'):
-                            error_handler.logger.info(f"バックアップファイルを作成しました: {backup_file}")
+                        try:
+                            os.makedirs(backup_dir, exist_ok=True)
+                            shutil.copy2(file_path, backup_file)
+                            if error_handler and hasattr(error_handler, 'logger'):
+                                error_handler.logger.info(f"バックアップファイルを作成しました: {backup_file}")
+                        except OSError as backup_err:
+                            # バックアップを置けないフォルダでも、保存自体はできるようにする
+                            NotificationSystem(self.page).show_warning(t("notification.backup_failed").format(error=backup_err))
                     
                     # ファイル保存（失敗した理由はDataManagerが通知する）
                     if not data_manager.save_json_file(file_path):
@@ -991,6 +1023,10 @@ class FleDjSONApp:
         ui_state_manager = self.managers.get("ui_state_manager")
         if ui_state_manager:
             add_mode = not ui_state_manager.is_add_mode()
+            if add_mode and self.app_state.get("is_dirty"):
+                if not ui_state_manager.keep_pending_edit()[1]:
+                    return
+                self.managers["search_manager"].update_search_index()
             ui_state_manager.set_add_mode(add_mode)
             
             # 追加モードで、JSONTemplateを使用して新規データのテンプレートを提供
@@ -1622,41 +1658,31 @@ class FleDjSONApp:
         """
         return self._save_if_still_open(file_path, self._overwrite_file, file_path)
     
+    def _apply_pending_edit(self) -> bool:
+        """
+        詳細フォームで入力中の変更を、保存するデータに適用する
+
+        Returns:
+            bool: 保存してよいかどうか。適用できない変更があれば理由を通知してFalse
+        """
+        form_manager = self.managers.get("form_manager")
+        if form_manager and (self.app_state.get("is_dirty") or form_manager.find_save_problem()):
+            return form_manager.save_changes(SimpleNamespace(page=self.page))
+        return True
+
     def _overwrite_file(self, file_path: str) -> bool:
         """編集中の内容を適用してから、ファイルを上書きする"""
         data_manager = self.managers.get("data_manager")
         if not data_manager:
             return False
         
-        # フォームマネージャーで編集中のデータがある場合は先に適用
-        form_manager = self.managers.get("form_manager")
-        if form_manager and self.app_state.get("is_dirty", False):
-            print("[NOTE] 編集中のデータを保存前に適用します")
-            # save_changesメソッドを呼び出すためのダミーイベントを作成
-            dummy_event = type('Event', (), {'page': self.page})()
-            form_manager.save_changes(dummy_event)
+        if not self._apply_pending_edit():
+            return False
         
         try:
             # 失敗した理由はDataManagerが通知する
             if not data_manager.save_json_file(file_path):
                 return False
-            
-            # 削除フラグをリセット
-            self.app_state["node_deleted_since_last_save"] = False
-            
-            # 編集状態をリセットして保存ボタンを無効化
-            self.app_state["is_dirty"] = False
-            
-            # 詳細フォームの保存ボタンを無効化
-            detail_save_button = self.ui_controls.get("detail_save_button")
-            if detail_save_button:
-                detail_save_button.disabled = True
-                # ボタンがページに追加されている場合のみupdate()を呼ぶ
-                try:
-                    if hasattr(detail_save_button, 'page') and detail_save_button.page is not None:
-                        detail_save_button.update()
-                except Exception as update_ex:
-                    print(f"[WARNING] 保存ボタンの更新に失敗: {update_ex}")
             
             NotificationSystem(self.page).show_ctrl_s_save()
             

@@ -284,10 +284,12 @@ class DragDropManager:
             return
 
         # 入力中の変更はキーパスで記録されているため、並びが変わる前に元の場所へ確定する
-        new_ids = self._apply_pending_edit([dragged_node_id, target_id], e.page)
-        if new_ids is None:
-            return
-        dragged_node_id, target_id = new_ids
+        form_manager = self.app_state.get("form_manager")
+        if form_manager:
+            new_ids = form_manager.apply_pending_edit([dragged_node_id, target_id], e.page)
+            if new_ids is None:
+                return
+            dragged_node_id, target_id = new_ids
 
         # 元の位置情報を取得
         original_parent_id, original_index = self.find_node_parent_and_index(dragged_node_id)
@@ -476,31 +478,6 @@ class DragDropManager:
                     print(f"[OK] 元親の自動連番実行: {original_updated}個のIDを更新しました")
 
         self._refresh_after_drop(e)
-
-    def _apply_pending_edit(self, node_ids: List[Optional[str]], page: ft.Page) -> Optional[List[Optional[str]]]:
-        """
-        詳細フォームで入力中の変更をデータに確定する
-
-        Args:
-            node_ids: 移動に関わるノードのID
-            page: 通知を表示するページ
-
-        Returns:
-            確定後のノードID。確定できない場合は理由を通知してNone
-        """
-        form_manager = self.app_state.get("form_manager")
-        if not form_manager or not self.app_state.get("selected_node_id") or not self.app_state.get("edit_buffer"):
-            return node_ids
-
-        nodes = [self.app_state["data_map"].get(node_id) for node_id in node_ids]
-        applied, errors = form_manager.apply_edit_buffer_to_data()
-        if not applied:
-            NotificationSystem(page).show_error(" ".join(errors.values()))
-            return None
-
-        # IDを変更していた場合は、変更後のIDで移動する
-        new_ids = {id(node): node_id for node_id, node in self.app_state["data_map"].items()}
-        return [new_ids.get(id(node), node_id) for node_id, node in zip(node_ids, nodes)]
 
     def _refresh_after_drop(self, e: ft.ControlEvent) -> None:
         """ツリー・検索結果・開いているフォームを、移動後の並びとIDに合わせる"""

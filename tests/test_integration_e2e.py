@@ -238,13 +238,96 @@ def test_auto_renumber_switch(app, enabled, message):
     assert toast(app) == message
 
 
-def test_rejected_id_stays_visible_after_saving(app, json_file):
+@pytest.mark.parametrize("path, text, message", [
+    ("id", "a", "ID 'a' は既に使用されています"),
+    ("id", " ", "ID"),
+    ("matrix[0]", "[1", "JSON"),
+])
+@pytest.mark.parametrize("save", ["ctrl_s", "button", "save_as"])
+def test_nothing_is_saved_while_input_is_invalid(app, json_file, tmp_path, path, text, message, save):
+    records = [{"id": "a", "name": "Alice", "matrix": [[1]]}, {"id": "b", "name": "Bob", "matrix": [[2]]}]
+    json_file.write_text(json.dumps(records), encoding="utf-8")
+    copied = tmp_path / "copy.json"
+    save_edit = {
+        "ctrl_s": lambda: press_save(app),
+        "button": lambda: app.managers["form_manager"].save_changes(SimpleNamespace(page=app.page)),
+        "save_as": lambda: app.on_save_file_result(SimpleNamespace(path=str(copied))),
+    }[save]
     open_file(app, json_file)
-    edit(app, "b", id="a", name="Bobby")
-    press_save(app)
+    select(app, "b")
+    type_text(app, "name", "Bobby")
+    type_text(app, path, text)
+    for _ in range(2):
+        save_edit()
+        assert read(json_file) == app.app_state["raw_data"] == records
+        assert not copied.exists()
+        assert [n for n in notifications(app) if not n.startswith("[ERROR]")] == []
+        assert message in notifications(app)[-1]
+        assert (fields(app)["name"].value, fields(app)[path].value) == ("Bobby", text)
+        assert save_buttons(app) == [True, True]
 
-    assert read(json_file) == [RECORDS[0], {**RECORDS[1], "name": "Bobby"}]
-    assert notifications(app) == ["[ERROR] エラー: ID 'a' は既に使用されています", "[OK] 上書き保存しました"]
+    type_text(app, path, {"id": "c", "matrix[0]": "[3]"}[path])
+    save_edit()
+    expected = {**records[1], "name": "Bobby", **{"id": {"id": "c"}, "matrix[0]": {"matrix": [[3]]}}[path]}
+    assert app.app_state["raw_data"] == [records[0], expected]
+    if save != "button":
+        assert read(copied if save == "save_as" else json_file) == [records[0], expected]
+
+
+def test_save_while_adding_node(app, json_file):
+    open_file(app, json_file)
+    app.on_add_data_button_click(None)
+    press_save(app)
+    assert notifications(app) == ["[OK] 上書き保存しました"]
+    type_text(app, "name", "Carol")
+    press_save(app)
+    assert notifications(app)[-1] == "[ERROR] 追加中のノードがあります。追加するか取り消してから保存してください"
+    assert fields(app)["name"].value == "Carol"
+    assert read(json_file) == RECORDS
+
+
+def test_input_during_save_stays_unsaved(app, json_file, monkeypatch):
+    """ファイルに書いている間に入力した内容を、保存済みとして扱わない"""
+    open_file(app, json_file)
+    select(app, "b")
+    type_text(app, "name", "Bobby")
+    save = app.managers["data_manager"].save_json_file
+    monkeypatch.setattr(app.managers["data_manager"], "save_json_file", lambda path: save(path) and not type_text(app, "name", "Robert"))
+    press_save(app)
+    assert read(json_file)[1]["name"] == "Bobby"
+    assert app.app_state["is_dirty"] and save_buttons(app) == [True, True]
+    press_save(app)
+    assert read(json_file)[1]["name"] == "Robert"
+
+
+@pytest.mark.parametrize("failure", ["encoding", "disk_full", "read_only"])
+def test_failed_write_keeps_file(app, json_file, monkeypatch, failure):
+    open_file(app, json_file)
+    before = json_file.read_bytes()
+    if failure == "encoding":
+        app.app_state["raw_data"][0]["name"] = "\ud800"
+    elif failure == "disk_full":
+        monkeypatch.setattr("os.fsync", MagicMock(side_effect=OSError(28, "No space left on device")))
+    else:
+        json_file.chmod(0o444)
+    app.app_state["raw_data"][1]["name"] = "Bobby"
+    press_save(app)
+    assert json_file.read_bytes() == before
+    assert [path.name for path in json_file.parent.iterdir() if path.suffix == ".tmp"] == []
+    assert len(notifications(app)) == 1 and notifications(app)[0].startswith("[ERROR]")
+
+
+def test_save_keeps_link_and_permissions(app, json_file, tmp_path):
+    json_file.chmod(0o640)
+    link = tmp_path / "link.json"
+    link.symlink_to(json_file)
+    open_file(app, link)
+    select(app, "b")
+    type_text(app, "name", "Bobby")
+    press_save(app)
+    assert link.is_symlink()
+    assert read(json_file)[1]["name"] == "Bobby"
+    assert json_file.stat().st_mode & 0o777 == 0o640
 
 
 def test_add_node(app, json_file):
@@ -347,7 +430,9 @@ def test_save_shortcut_while_opening_another_file(app, json_file, other_file, mo
     open_file(app, json_file)
     edit(app, "a", name="Alicia")
     before = other_file.read_bytes()
-    with paused(monkeypatch, "load", open_file, app, other_file):
+    open_file(app, other_file)
+    discard = app.page.open.call_args.args[0].actions[-1].on_click
+    with paused(monkeypatch, "load", discard, None):
         press_save(app)
         assert notifications(app) == [SKIPPED]
 
@@ -745,23 +830,72 @@ def test_add_list_item_to_second_search_result(app, json_file):
     assert read(json_file) == [records[0], {"id": "b", "tags": ["y"]}]
 
 
-def test_unsaved_input_is_discarded_with_its_node(app, json_file):
+@pytest.mark.parametrize("leave", ["select", "search", "add"])
+def test_input_is_kept_when_leaving_node(app, json_file, leave):
     open_file(app, json_file)
     select(app, "a")
     type_text(app, "name", "Alicia")
-    select(app, "b")
+    if leave == "select":
+        select(app, "b")
+    elif leave == "search":
+        search(app, "Bob")
+    else:
+        app.on_add_data_button_click(None)
+        assert app.app_state["selected_node_id"] is None
+        app.on_add_data_button_click(None)
     assert save_buttons(app) == [False, False]
+    assert app.app_state["raw_data"] == [{**RECORDS[0], "name": "Alicia"}, RECORDS[1]]
+    if leave != "add":
+        assert fields(app)["name"].value == "Bob"
+    search(app, "Alicia")
+    assert fields(app)["name"].value == "Alicia"
+    press_save(app)
+    assert read(json_file) == app.app_state["raw_data"]
 
-    type_text(app, "name", "Bobby")
+
+def test_input_in_abandoned_add_form_is_discarded(app, json_file):
+    open_file(app, json_file)
     app.on_add_data_button_click(None)
-    assert app.app_state["selected_node_id"] is None
-    assert save_buttons(app) == [False, False]
-
     type_text(app, "name", "Carol")
     app.on_add_data_button_click(None)
     assert save_buttons(app) == [False, False]
+    app.on_add_data_button_click(None)
+    type_text(app, "name", "Carol")
+    select(app, "a")
+    assert fields(app)["name"].value == "Alice"
     press_save(app)
     assert read(json_file) == RECORDS
+
+
+@pytest.mark.parametrize("leave", ["select", "search", "add"])
+def test_node_stays_open_while_input_is_invalid(app, json_file, leave):
+    open_file(app, json_file)
+    select(app, "b")
+    type_text(app, "id", "a")
+    {"select": lambda: select(app, "a"), "search": lambda: search(app, "Alice"), "add": lambda: app.on_add_data_button_click(None)}[leave]()
+    assert notifications(app)[-1] == "[ERROR] ID 'a' は既に使用されています"
+    assert app.app_state["selected_node_id"] == "b" and not app.app_state["add_mode"]
+    assert fields(app)["id"].value == "a"
+    assert app.app_state["raw_data"] == RECORDS
+
+
+@pytest.mark.parametrize("action", ["select", "drag"])
+def test_tree_changed_by_pending_edit(app, json_file, action):
+    """入力の確定でツリーのIDがずれるときは、別の項目を開いたり動かしたりしない"""
+    json_file.write_text(json.dumps(NESTED), encoding="utf-8")
+    open_file(app, json_file)
+    select(app, "root")
+    app.managers["form_manager"].delete_list_item(SimpleNamespace(page=app.page), "rows", 0)
+    if action == "select":
+        select(app, "root.rows[1]")
+    else:
+        drag(app, "root.rows[2]", before="root.rows[1]")
+    assert app.app_state["raw_data"]["rows"] == [{"name": "Bob"}, {"name": "Carol"}]
+    assert app.app_state["selected_node_id"] == "root"
+    assert notifications(app)[-1].endswith("もう一度操作してください")
+    assert fields(app)["rows[0].name"].value == "Bob"
+    select(app, "root.rows[1]")
+    assert fields(app)["name"].value == "Carol"
 
 
 def test_added_node_opens_even_in_move_mode(app, json_file):
@@ -785,3 +919,168 @@ def test_leftover_input_is_not_carried_to_next_node(app, json_file):
     type_text(app, "id", "c")
     press_save(app)
     assert [record["name"] for record in read(json_file)] == ["Alice", "Bob"]
+
+
+LISTS = [{"id": "a", "items": [{"name": name, "tags": [f"{name}-tag"]} for name in ("x", "y", "z")], "info": {"tags": ["p", "q"]}, "matrix": [["m1", "m2"], ["n1", "n2"]]}]
+
+
+@pytest.fixture
+def lists(app, json_file):
+    """リストを含むレコードを開き、リストを操作する関数を返す"""
+    json_file.write_text(json.dumps(LISTS), encoding="utf-8")
+    open_file(app, json_file)
+    select(app, "a")
+    form, event = app.managers["form_manager"], SimpleNamespace(page=app.page)
+    return SimpleNamespace(
+        add=lambda path: form.add_list_item(event, path),
+        delete=lambda path, index: form.delete_list_item(event, path, index),
+        cancel=lambda: form.cancel_changes(event),
+    )
+
+
+def test_delete_list_item_after_editing_later_item(app, json_file, lists):
+    type_text(app, "items[2].name", "Z")
+    lists.delete("items", 0)
+    assert [fields(app)[f"items[{index}].name"].value for index in (0, 1)] == ["y", "Z"]
+    type_text(app, "items[0].name", "Y")
+    press_save(app)
+    assert [(item["name"], item["tags"]) for item in read(json_file)[0]["items"]] == [("Y", ["y-tag"]), ("Z", ["z-tag"])]
+
+
+@pytest.mark.parametrize("path", ["info.tags", "items[1].tags"])
+def test_type_into_added_list_item(app, json_file, lists, path):
+    lists.add(path)
+    index = len(app.app_state["edit_buffer"][path]) - 1
+    type_text(app, f"{path}[{index}]", "new")
+    lists.add(path)
+    assert fields(app)[f"{path}[{index}]"].value == "new"
+    type_text(app, f"{path}[{index + 1}]", "newer")
+    lists.delete(path, 0)
+    press_save(app)
+    saved = app.managers["data_manager"].get_value_by_path(read(json_file)[0], path)
+    assert saved[-2:] == ["new", "newer"] and len(saved) == index + 1
+
+
+def test_cancel_restores_list(app, json_file, lists):
+    lists.add("items")
+    type_text(app, "items[0].name", "X")
+    lists.add("items")
+    lists.delete("items", 1)
+    lists.cancel()
+    assert app.app_state["raw_data"] == LISTS
+    assert fields(app)["items[0].name"].value == "x"
+    press_save(app)
+    assert read(json_file) == LISTS
+
+
+def test_tree_list_on_screen_is_replaced_not_changed(app, json_file):
+    """別のスレッドの画面更新が、作りかけのツリーを送らないこと"""
+    open_file(app, json_file)
+    tree = app.ui_controls["tree_view"]
+    for optimize in (False, True):
+        shown, before = tree.controls, list(tree.controls)
+        app.managers["ui_manager"].update_tree_view(optimize=optimize)
+        assert tree.controls is not shown
+        assert shown == before
+
+
+def test_tree_follows_edited_children(app, json_file):
+    records = [{"id": key, "name": key.upper(), "children": children} for key, children in (("a", ["b"]), ("b", []), ("c", []))]
+    json_file.write_text(json.dumps(records), encoding="utf-8")
+    open_file(app, json_file)
+    select(app, "a")
+    app.managers["form_manager"].delete_list_item(SimpleNamespace(page=app.page), "children", 0)
+    press_save(app)
+    assert app.app_state["root_ids"] == ["a", "b", "c"]
+
+    app.managers["form_manager"].add_list_item(SimpleNamespace(page=app.page), "children")
+    type_text(app, "children[0]", "c")
+    press_save(app)
+    assert app.app_state["root_ids"] == ["a", "b"]
+    assert app.app_state["children_map"]["a"] == ["c"]
+    assert app.app_state["selected_node_id"] == "a"
+    assert read(json_file)[0]["children"] == ["c"]
+
+
+def test_save_as_without_backup_folder(app, json_file, tmp_path):
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    (tmp_path / "backup").write_text("フォルダではない", encoding="utf-8")
+    target = folder / "target.json"
+    target.write_text("[]", encoding="utf-8")
+    open_file(app, json_file)
+    app.on_save_file_result(SimpleNamespace(path=str(target)))
+    assert read(target) == RECORDS
+    assert any("バックアップを作成できませんでした" in text for text in notifications(app))
+
+
+@pytest.mark.parametrize("change", ["typing", "applied", "deleted"])
+@pytest.mark.parametrize("answer", ["キャンセル", "破棄して開く"])
+def test_open_file_asks_before_discarding_changes(app, json_file, tmp_path, change, answer):
+    other = tmp_path / "other.json"
+    other.write_text(json.dumps(NUMBERED), encoding="utf-8")
+    open_file(app, json_file)
+    select(app, "a")
+    if change == "deleted":
+        delete_selected(app)
+    else:
+        type_text(app, "name", "Alicia")
+        if change == "applied":
+            click(app, "変更を保存")
+    before = json.dumps(app.app_state["raw_data"])
+    open_file(app, other)
+    assert json.dumps(app.app_state["raw_data"]) == before
+    dialog = app.page.open.call_args.args[0]
+    next(button for button in dialog.actions if button.text == answer).on_click(None)
+    app.page.close.assert_called_once_with(dialog)
+    if answer == "キャンセル":
+        assert json.dumps(app.app_state["raw_data"]) == before
+        assert app.app_state["current_file"] == str(json_file)
+    else:
+        assert app.app_state["raw_data"] == NUMBERED
+
+
+def test_open_file_without_asking_after_saving(app, json_file, tmp_path):
+    other = tmp_path / "other.json"
+    other.write_text(json.dumps(NUMBERED), encoding="utf-8")
+    open_file(app, json_file)
+    select(app, "a")
+    type_text(app, "name", "Alicia")
+    press_save(app)
+    open_file(app, other)
+    app.page.open.assert_not_called()
+    assert app.app_state["raw_data"] == NUMBERED
+
+
+def test_failed_open_keeps_changes_unsaved(app, json_file, tmp_path):
+    broken = tmp_path / "broken.json"
+    broken.write_text("{", encoding="utf-8")
+    open_file(app, json_file)
+    select(app, "a")
+    type_text(app, "name", "Alicia")
+    click(app, "変更を保存")
+    open_file(app, broken)
+    app.page.open.call_args.args[0].actions[-1].on_click(None)
+    assert app.app_state["raw_data"][0]["name"] == "Alicia"
+    assert app.managers["data_manager"].has_unsaved_data()
+
+
+@pytest.mark.parametrize("name", sorted(path.name for path in Path("docs/examples").glob("*.json")))
+def test_viewing_is_not_a_change(app, tmp_path, name):
+    path = tmp_path / name
+    path.write_bytes(Path("docs/examples", name).read_bytes())
+    open_file(app, path)
+    for node_id in list(app.app_state["data_map"])[:10]:
+        select(app, node_id)
+    app.on_add_data_button_click(None)
+    app.on_add_data_button_click(None)
+    open_file(app, path)
+    app.page.open.assert_not_called()
+
+
+def test_redrawing_form_does_not_change_buffered_list(app, lists):
+    lists.add("matrix")
+    type_text(app, "matrix[0]", '["typed"]')
+    lists.add("info.tags")
+    assert app.app_state["edit_buffer"]["matrix"][0] == ["m1", "m2"]
+    assert fields(app)["matrix[0]"].value == '["typed"]'
