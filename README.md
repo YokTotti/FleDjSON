@@ -149,10 +149,10 @@ FleDjSONは、マネージャーベースのアーキテクチャを採用して
 
 ```bash
 # すべてのテストを実行
-PYTHONPATH=.:src uv run pytest --continue-on-collection-errors
+uv run pytest
 
 # カバレッジレポート付きでテストを実行
-PYTHONPATH=.:src uv run pytest --continue-on-collection-errors --cov=src
+uv run pytest --cov=src
 ```
 
 ## ビルド方法
@@ -261,11 +261,10 @@ FleDjSON/
 │   ├── optimizations.py        # パフォーマンス最適化
 │   ├── debug_control.py        # デバッグ制御
 │   └── logging_config.py       # ログ設定
-├── tests/                      # テストコード（20+ファイル）
+├── tests/                      # テストコード
 │   ├── __init__.py
 │   ├── conftest.py
-│   ├── test_*.py               # 各種テストファイル
-│   └── mock_*.py               # モックファイル
+│   └── test_*.py               # 各種テストファイル
 ├── scripts/                    # 開発・テストスクリプト
 ├── docs/                       # ドキュメント
 │   ├── examples/               # サンプルJSONファイル

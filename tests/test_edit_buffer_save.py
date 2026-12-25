@@ -3,12 +3,10 @@ Test cases for edit buffer save functionality
 """
 import pytest
 import flet as ft
-import json
-import os
-from unittest.mock import Mock, MagicMock, patch
-from src.managers.form_manager import FormManager
-from src.managers.ui_manager import UIManager
-from src.managers.data_manager import DataManager
+from unittest.mock import Mock
+from managers.form_manager import FormManager
+from managers.ui_manager import UIManager
+from managers.data_manager import DataManager
 
 
 class TestEditBufferSave:
@@ -42,6 +40,8 @@ class TestEditBufferSave:
                     "value": 100
                 }
             ],
+            "children_map": {},
+            "root_ids": ["item1"],
             "id_key": "id",
             "selected_node_id": "item1",
             "edit_buffer": {},
@@ -60,8 +60,9 @@ class TestEditBufferSave:
         }
     
     @pytest.fixture
-    def form_manager(self, app_state, ui_controls):
+    def form_manager(self, app_state, ui_controls, data_manager):
         """Create FormManager instance"""
+        app_state["data_manager"] = data_manager
         return FormManager(app_state, ui_controls)
     
     @pytest.fixture

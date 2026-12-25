@@ -6,11 +6,6 @@ Fletの依存関係を最小限に抑えた単体テスト
 
 import unittest
 from unittest.mock import Mock
-import sys
-import os
-
-# テスト対象のモジュールをインポート
-sys.path.append(os.path.join(os.path.dirname(__file__), '..', 'src'))
 
 from managers.copy_manager import CopyManager
 
