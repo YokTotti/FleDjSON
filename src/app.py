@@ -93,6 +93,7 @@ class FleDjSONApp:
 
         # 画面の操作は別々のスレッドで処理されるため、ファイルを開く処理と保存は1つずつ行う
         self._file_lock = threading.Lock()
+        self._discard_dialog: Optional[ft.AlertDialog] = None  # 最後に出した、変更を破棄する確認
         self._opening_file = False
 
         # ページの基本設定
@@ -553,6 +554,10 @@ class FleDjSONApp:
         # ページリサイズハンドラ
         self.page.on_resize = self.on_page_resize
 
+        # 閉じる操作では閉じず、on_window_eventで確認してから閉じる
+        self.page.window.prevent_close = True
+        self.page.window.on_event = self.on_window_event
+
         # UI要素のイベントハンドラを設定
         self.ui_controls["save_button"].on_click = lambda _: self.trigger_save_as_dialog()
         self.ui_controls["add_data_button"].on_click = self.on_add_data_button_click
@@ -593,12 +598,39 @@ class FleDjSONApp:
             return
 
         file_path = e.files[0].path
-        with self._file_lock:  # 保存中なら、終わってから調べる
-            unsaved = self.app_state.get("is_dirty") or self.managers["data_manager"].has_unsaved_data()
-        if unsaved:
-            self._confirm_discard(lambda: self._open_selected_file(file_path))
+        if self._has_unsaved_changes():
+            self._confirm_discard(
+                t("dialog.discard_changes_message"), t("dialog.discard_button"), lambda: self._open_selected_file(file_path)
+            )
         else:
             self._open_selected_file(file_path)
+
+    def on_window_event(self, e: ft.WindowEvent):
+        """ウィンドウを閉じる操作をしたとき、保存していない変更があれば確認してから閉じる"""
+        if e.type != ft.WindowEventType.CLOSE:
+            return
+
+        try:
+            # ファイルを開いている途中なら、前のデータを破棄することは確認済み
+            unsaved = not self._opening_file and self._has_unsaved_changes()
+        except Exception as ex:
+            # 調べられなくても、確認を出して閉じられるようにする
+            print(f"[ERROR] 未保存の変更を調べられません: {ex}")
+            unsaved = True
+
+        if unsaved:
+            self._confirm_discard(t("dialog.close_with_changes_message"), t("dialog.close_button"), self.page.window.destroy)
+        else:
+            self.page.window.destroy()
+
+    def _has_unsaved_changes(self) -> bool:
+        """ファイルに保存していない変更や、入力中の内容があるかどうかを返す"""
+        with self._file_lock:  # 保存中なら、終わってから調べる
+            return bool(
+                self.app_state.get("is_dirty")
+                or self.managers["form_manager"].find_save_problem()
+                or self.managers["data_manager"].has_unsaved_data()
+            )
 
     def _open_selected_file(self, file_path: str):
         """ファイルを開く。開いている間は保存を受け付けない"""
@@ -609,19 +641,29 @@ class FleDjSONApp:
             finally:
                 self._opening_file = False
 
-    def _confirm_discard(self, action: Callable[[], None]):
-        """保存していない変更を破棄してよいか確認し、よければactionを実行する"""
+    def _confirm_discard(self, message: str, discard_label: str, action: Callable[[], None]):
+        """
+        保存していない変更を破棄してよいか確認し、よければactionを実行する
+
+        Args:
+            message: 確認の文
+            discard_label: 破棄するボタンの文字
+            action: 破棄してよいときに行う処理
+        """
+        if self._discard_dialog and self._discard_dialog.open:
+            self.page.close(self._discard_dialog)
+
         def handle_discard(e):
             self.page.close(dialog)
             action()
 
-        dialog = ft.AlertDialog(
+        dialog = self._discard_dialog = ft.AlertDialog(
             modal=True,
             title=ft.Text(t("dialog.unsaved_changes")),
-            content=ft.Text(t("dialog.discard_changes_message")),
+            content=ft.Text(message),
             actions=[
                 ft.TextButton(t("dialog.cancel_button"), on_click=lambda e: self.page.close(dialog)),
-                ft.TextButton(t("dialog.discard_button"), on_click=handle_discard),
+                ft.TextButton(discard_label, on_click=handle_discard),
             ],
         )
         self.page.open(dialog)
