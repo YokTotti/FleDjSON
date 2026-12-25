@@ -10,6 +10,7 @@ import flet as ft
 from flet import Colors
 from typing import Dict, List, Any, Optional, Callable, Tuple, Set, Union
 from translation import t
+from notification_system import NotificationSystem
 
 
 class DragDropManager:
@@ -269,33 +270,13 @@ class DragDropManager:
         # 自分自身へのドロップを防止
         if dragged_node_id == target_id:
             print("[ERROR] Cannot drop node onto itself.")
-            try:
-                from notification_system import NotificationSystem
-                notification_system = NotificationSystem(e.page)
-                notification_system.show_save_error(t("error.cannot_drop_self"))
-            except Exception as notif_ex:
-                print(f"代替通知システムエラー: {notif_ex}")
-                try:
-                    e.page.snack_bar = ft.SnackBar(ft.Text(t("error.cannot_drop_self")), open=True, bgcolor=Colors.RED)
-                    e.page.update()
-                except:
-                    print("[WARNING] 全ての通知方法が失敗しました")
+            NotificationSystem(e.page).show_error(t("error.cannot_drop_self"))
             return
 
         # 子孫へのドロップを防止（循環参照になるため）
         if target_id is not None and self.is_ancestor(dragged_node_id, target_id):
             print(f"[ERROR] Cannot drop node {dragged_node_id} onto its descendant {target_id}.")
-            try:
-                from notification_system import NotificationSystem
-                notification_system = NotificationSystem(e.page)
-                notification_system.show_save_error(t("error.cannot_drop_descendant"))
-            except Exception as notif_ex:
-                print(f"代替通知システムエラー: {notif_ex}")
-                try:
-                    e.page.snack_bar = ft.SnackBar(ft.Text(t("error.cannot_drop_descendant")), open=True, bgcolor=Colors.RED)
-                    e.page.update()
-                except:
-                    print("[WARNING] 全ての通知方法が失敗しました")
+            NotificationSystem(e.page).show_error(t("error.cannot_drop_descendant"))
             return
 
         # 元の位置情報を取得
@@ -314,8 +295,7 @@ class DragDropManager:
         if not movable:
             print(f"[ERROR] Cannot move node {dragged_node_id} to {target_info}.")
             self.on_drag_hover(e, False, is_node=(target_type == "parent"))
-            from notification_system import NotificationSystem
-            NotificationSystem(e.page).show_save_error(t("error.cannot_move_here"))
+            NotificationSystem(e.page).show_error(t("error.cannot_move_here"))
             return
         if nested_view:
             if self.ui_manager:

@@ -1,41 +1,42 @@
 #!/usr/bin/env python3
 """
-FleDjSON用代替通知システム
-SnackBarが表示されない環境でも確実に動作する
+FleDjSONの通知システム
+
+画面への通知はすべてここを通す。Flet 0.28では、page.snack_barやpage.dialogに代入しても
+画面に渡されず、何も表示されない。
 """
 
 import flet as ft
 import threading
 import time
-from typing import Optional, Dict, Any
+from typing import Optional
+from logging_config import get_logger
 from translation import t
 
+logger = get_logger(__name__)
+
+# overlayの中から、通知を並べる場所を見つけるための目印
+NOTIFICATION_AREA = "fledjson_notifications"
+
+
 class NotificationSystem:
-    """
-    SnackBarが動作しない環境用の代替通知システム
-    """
+    """画面の左上に、数秒で消える通知を表示する"""
     
-    def __init__(self, page: ft.Page):
+    def __init__(self, page: Optional[ft.Page]):
         self.page = page
-        self._notification_counter = 0
     
     def show_save_success(self, filename: str = None):
         """保存成功通知"""
         if filename:
-            message = f"[OK] {t('notification.file_saved')}: {filename}"
+            message = t("notification.file_saved").format(filename=filename)
         else:
-            message = f"[OK] {t('notification.file_saved')}"
+            message = t("notification.file_save_success")
         
-        self._show_overlay_notification(message, ft.Colors.GREEN_700)
+        self.show_success(message)
     
     def show_save_error(self, error_message: str = None):
         """保存エラー通知"""
-        if error_message:
-            message = f"[ERROR] {t('error.save_failed')}: {error_message}"
-        else:
-            message = f"[ERROR] {t('error.save_failed')}"
-        
-        self._show_overlay_notification(message, ft.Colors.RED_700)
+        self.show_error(t("error.save_failed").format(error=error_message or t("error.unknown_error")))
     
     def show_ctrl_s_save(self):
         """Ctrl+S保存成功通知"""
@@ -47,11 +48,11 @@ class NotificationSystem:
     
     def show_warning(self, message: str):
         """警告通知"""
-        self._show_overlay_notification(f"[WARNING] {message}", ft.Colors.ORANGE_700)
+        self._show_overlay_notification(f"[WARNING] {message}", ft.Colors.ORANGE_700, keep=True)
     
     def show_error(self, message: str):
         """エラー通知"""
-        self._show_overlay_notification(f"[ERROR] {message}", ft.Colors.RED_700)
+        self._show_overlay_notification(f"[ERROR] {message}", ft.Colors.RED_700, keep=True)
     
     def show_success(self, message: str):
         """成功通知"""
@@ -62,35 +63,49 @@ class NotificationSystem:
         dialog = ft.AlertDialog(
             title=ft.Text(title),
             content=ft.Text(message),
-            actions=[
-                ft.TextButton("OK", on_click=lambda e: self._close_dialog())
-            ]
+            actions=[ft.TextButton("OK", on_click=lambda e: self.page.close(dialog))]
         )
-        
-        self.page.dialog = dialog
-        dialog.open = True
-        self.page.update()
+        self.page.open(dialog)
         print(f"Important dialog: {title} - {message}")
     
-    def _close_dialog(self):
-        """ダイアログを閉じる"""
-        if hasattr(self.page, 'dialog') and self.page.dialog:
-            self.page.dialog.open = False
+    def _show_overlay_notification(self, message: str, bgcolor: ft.Colors, duration: int = 3, keep: bool = False):
+        """
+        通知を表示し、一定時間後に消す
+        
+        Args:
+            message: 表示する文
+            bgcolor: 背景色
+            duration: 表示する秒数
+            keep: Trueなら、後から来た通知で置き換えずに並べて表示する（エラーと警告）
+        """
+        if not self.page:
+            logger.warning(f"画面がないため通知を表示できません: {message}")
+            return
+        
+        try:
+            area = next((c for c in self.page.overlay if c.data == NOTIFICATION_AREA), None)
+            if area is None:
+                area = ft.Column(data=NOTIFICATION_AREA, spacing=0, tight=True)
+                self.page.overlay.append(area)
+            
+            notification = self._build_notification(message, bgcolor, keep)
+            # 成功などの通知は最新の1件だけにする。エラーと警告は、直後の成功通知で見えなくならないように残す
+            area.controls = [c for c in area.controls if c.data["keep"] and c.data["message"] != message]
+            area.controls.append(notification)
             self.page.update()
+        except Exception as ex:
+            # 通知を出せなくても、保存などの処理は続ける
+            logger.error(f"通知を表示できませんでした: {message} ({ex})")
+            return
+        
+        def auto_remove():
+            time.sleep(duration)
+            self._remove_notification(notification)
+        
+        threading.Thread(target=auto_remove, daemon=True).start()
     
-    def _show_overlay_notification(self, message: str, bgcolor: ft.Colors, duration: int = 3):
-        """Overlay通知の内部実装"""
-        
-        # 既存の通知を削除
-        for control in self.page.overlay[:]:
-            if hasattr(control, 'data') and control.data == 'fledjson_notification':
-                self.page.overlay.remove(control)
-        
-        # 通知ID
-        self._notification_counter += 1
-        notification_id = f"notification_{self._notification_counter}"
-        
-        # 通知コンテナを作成
+    def _build_notification(self, message: str, bgcolor: ft.Colors, keep: bool) -> ft.Container:
+        """通知1件分の部品を作る"""
         notification = ft.Container(
             content=ft.Row([
                 ft.Text(message, color=ft.Colors.WHITE, weight=ft.FontWeight.BOLD, expand=True),
@@ -106,7 +121,7 @@ class NotificationSystem:
             padding=ft.padding.symmetric(horizontal=15, vertical=10),
             border_radius=8,
             margin=ft.margin.all(10),
-            data='fledjson_notification',
+            data={"keep": keep, "message": message},
             width=450,
             shadow=ft.BoxShadow(
                 spread_radius=1,
@@ -115,29 +130,18 @@ class NotificationSystem:
             ),
             animate_opacity=300
         )
-        
-        # Overlayに追加
-        self.page.overlay.append(notification)
-        self.page.update()
-        
-        # 自動削除タイマー
-        def auto_remove():
-            time.sleep(duration)
-            try:
-                self._remove_notification(notification)
-            except:
-                pass
-        
-        threading.Thread(target=auto_remove, daemon=True).start()
+        return notification
     
-    def _remove_notification(self, notification):
+    def _remove_notification(self, notification: ft.Container):
         """通知を削除"""
         try:
-            if notification in self.page.overlay:
-                self.page.overlay.remove(notification)
+            area = next((c for c in self.page.overlay if c.data == NOTIFICATION_AREA), None)
+            if area and notification in area.controls:
+                area.controls.remove(notification)
                 self.page.update()
-        except:
-            pass
+        except Exception as ex:
+            # 表示中にアプリを閉じた場合など
+            logger.debug(f"通知を削除できませんでした: {ex}")
 
 # Factory function for FleDjSON integration
 def create_notification_system(page: ft.Page) -> NotificationSystem:

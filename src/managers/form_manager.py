@@ -18,6 +18,7 @@ from collections import Counter, defaultdict
 from managers.event_aware_manager import EventAwareManager
 from event_hub import EventHub, EventType
 from translation import t
+from notification_system import NotificationSystem
 
 
 class FormManager(EventAwareManager):
@@ -1620,18 +1621,16 @@ class FormManager(EventAwareManager):
             print("  Entering add mode")
             # 追加モード用のフォームを表示
             self.update_add_form()
-            # スナックバー表示
+            # 通知を表示
             if self.page:
-                self.page.snack_bar = ft.SnackBar(ft.Text(t("notification.add_mode_started")), open=True, duration=2000)
-                self.page.update()
+                NotificationSystem(self.page).show_info(t("notification.add_mode_started"))
         else:  # 追加モード → 通常モード
             print("  Exiting add mode")
             # 以前選択していたノードのフォームを表示
             self.update_detail_form(previously_selected)
-            # スナックバー表示
+            # 通知を表示
             if self.page:
-                self.page.snack_bar = ft.SnackBar(ft.Text(t("notification.add_mode_ended")), open=True, duration=2000)
-                self.page.update()
+                NotificationSystem(self.page).show_info(t("notification.add_mode_ended"))
         
         print(f"[OK] Add mode toggled: {new_mode}")
     
@@ -2032,26 +2031,23 @@ class FormManager(EventAwareManager):
             e: コントロールイベント
         """
         print("[SAVE] Saving changes...")
-        page = e.page # スナックバー表示用に取得
+        page = e.page # 通知の表示用に取得
 
         if not self.app_state.get("is_dirty") or not self.app_state["edit_buffer"]:
             print("[INFO] No changes to save.")
-            page.snack_bar = ft.SnackBar(ft.Text(t("error.no_changes_to_save")), open=True, duration=2000)
-            page.update()
+            NotificationSystem(page).show_info(t("error.no_changes_to_save"))
             return
 
         current_node_id = self.app_state.get("selected_node_id")
         if not current_node_id:
             print("[ERROR] Error: No node selected.")
-            page.open(ft.SnackBar(ft.Text(t("error.no_node_selected"))))
-            page.update()
+            NotificationSystem(page).show_error(t("error.no_node_selected"))
             return
 
         node_data = self.app_state["data_map"].get(current_node_id)
         if node_data is None:
             print(f"[ERROR] Error: Node data not found for ID: {current_node_id}")
-            page.open(ft.SnackBar(ft.Text(t("error.node_not_found").format(id=current_node_id))))
-            page.update()
+            NotificationSystem(page).show_error(t("error.node_not_found").format(id=current_node_id))
             return
 
         # raw_data 内の対応するオブジェクトへの参照を取得
@@ -2081,16 +2077,7 @@ class FormManager(EventAwareManager):
                 print(f"[UPDATE] ID change requested: '{current_node_id}' -> '{new_id_str}'")
                 if new_id_str in self.app_state["data_map"]:
                     print(f"[ERROR] Error: New ID '{new_id_str}' already exists.")
-                    # 代替通知システムを使用
-                    try:
-                        from notification_system import NotificationSystem
-                        notification_system = NotificationSystem(page)
-                        notification_system.show_error(t("error.id_already_used").format(id=new_id_str))
-                    except Exception as notif_ex:
-                        # フォールバック: 従来のSnackBar
-                        page.snack_bar = ft.SnackBar(ft.Text(t("error.id_already_used").format(id=new_id_str)), open=True, duration=3000)
-                        page.snack_bar.open = True
-                        page.update()
+                    NotificationSystem(page).show_error(t("error.id_already_used").format(id=new_id_str))
                     # ID変更をバッファから削除して処理を続行
                     del self.app_state["edit_buffer"][id_key]
                 else:
@@ -2225,29 +2212,11 @@ class FormManager(EventAwareManager):
         # 結果を通知
         if not update_errors:
             print("[OK] Changes saved successfully.")
-            # 代替通知システムを使用
-            try:
-                from notification_system import NotificationSystem
-                notification_system = NotificationSystem(page)
-                notification_system.show_success(t("notification.changes_saved"))
-            except Exception as notif_ex:
-                # フォールバック: 従来のSnackBar
-                page.snack_bar = ft.SnackBar(ft.Text(t("notification.changes_saved")), open=True, duration=2000)
-                page.snack_bar.open = True
-                page.update()
+            NotificationSystem(page).show_success(t("notification.changes_saved"))
         else:
             print(f"[WARNING] Changes saved with {len(update_errors)} errors.")
             error_keys = ", ".join(update_errors.keys())
-            # 代替通知システムを使用
-            try:
-                from notification_system import NotificationSystem
-                notification_system = NotificationSystem(page)
-                notification_system.show_warning(t("notification.partial_save_warning").format(errors=error_keys))
-            except Exception as notif_ex:
-                # フォールバック: 従来のSnackBar
-                page.snack_bar = ft.SnackBar(ft.Text(t("notification.partial_save_warning").format(errors=error_keys)), open=True, duration=4000)
-                page.snack_bar.open = True
-                page.update()
+            NotificationSystem(page).show_warning(t("notification.partial_save_warning").format(errors=error_keys))
 
         page.update()
 
@@ -2417,15 +2386,7 @@ class FormManager(EventAwareManager):
 
         # 通知表示
         page = e.page
-        try:
-            from notification_system import NotificationSystem
-            notification_system = NotificationSystem(page)
-            notification_system.show_info(t("notification.changes_cancelled"))
-        except Exception as notif_ex:
-            # フォールバック: 従来のSnackBar
-            page.snack_bar = ft.SnackBar(ft.Text(t("notification.changes_cancelled")), open=True, duration=2000)
-            page.snack_bar.open = True
-            page.update()
+        NotificationSystem(page).show_info(t("notification.changes_cancelled"))
     
     # ----- リスト項目操作メソッド -----
     
@@ -2468,8 +2429,7 @@ class FormManager(EventAwareManager):
             # 取得したものがリストであることを確認
             if not isinstance(target_list, list):
                 print(f"[ERROR] Error adding list item: Target is not a list at {key_path}.")
-                page.open(ft.SnackBar(ft.Text(t("error.not_list").format(path=key_path))))
-                page.update()
+                NotificationSystem(page).show_error(t("error.not_list").format(path=key_path))
                 return
 
             # 新しいアイテムの値を決定
@@ -2569,31 +2529,13 @@ class FormManager(EventAwareManager):
                 print(f"  [OK] Updated search index for node {current_node_id} after list item addition")
 
             print(f"[OK] Item addition buffered for {key_path}. Form updated.")
-            # 代替通知システムを使用
-            try:
-                from notification_system import NotificationSystem
-                notification_system = NotificationSystem(page)
-                notification_system.show_success(t("notification.item_added_success").format(path=key_path))
-            except Exception as notif_ex:
-                # フォールバック: 従来のSnackBar
-                page.snack_bar = ft.SnackBar(ft.Text(t("notification.item_added_success").format(path=key_path)), open=True, duration=2500)
-                page.snack_bar.open = True
-                page.update()
+            NotificationSystem(page).show_success(t("notification.item_added_success").format(path=key_path))
 
         except Exception as err:
             print(f"[ERROR] Error processing list item addition: {err}")
             import traceback
             print(traceback.format_exc())
-            # 代替通知システムを使用
-            try:
-                from notification_system import NotificationSystem
-                notification_system = NotificationSystem(page)
-                notification_system.show_error(t("error.list_operation").format(operation="追加", error=err))
-            except Exception as notif_ex:
-                # フォールバック: 従来のSnackBar
-                page.snack_bar = ft.SnackBar(ft.Text(t("error.list_operation").format(operation="追加", error=err)), open=True)
-                page.snack_bar.open = True
-                page.update()
+            NotificationSystem(page).show_error(t("error.list_operation").format(operation="追加", error=err))
 
     def delete_list_item(self, e: ft.ControlEvent, key_path: str, index: int):
         """
@@ -2660,16 +2602,7 @@ class FormManager(EventAwareManager):
                 # UIを更新(フォーム全体を再描画)
                 self.update_detail_form(current_node_id)
                 print(f"[OK] Item deletion buffered for {key_path}[{index}]. Form updated.")
-                # 代替通知システムを使用
-                try:
-                    from notification_system import NotificationSystem
-                    notification_system = NotificationSystem(page)
-                    notification_system.show_success(t("notification.item_delete_recorded").format(index=index))
-                except Exception as notif_ex:
-                    # フォールバック: 従来のSnackBar
-                    page.snack_bar = ft.SnackBar(ft.Text(t("notification.item_delete_recorded").format(index=index)), open=True, duration=2500)
-                    page.snack_bar.open = True
-                    page.update()
+                NotificationSystem(page).show_success(t("notification.item_delete_recorded").format(index=index))
 
             else:
                 print(f"[ERROR] Error deleting list item: List not found or index out of bounds at {key_path}")
@@ -2678,16 +2611,7 @@ class FormManager(EventAwareManager):
             print(f"[ERROR] Error processing list item deletion: {err}")
             import traceback
             print(traceback.format_exc())
-            # 代替通知システムを使用
-            try:
-                from notification_system import NotificationSystem
-                notification_system = NotificationSystem(page)
-                notification_system.show_error(t("error.list_operation").format(operation="削除", error=err))
-            except Exception as notif_ex:
-                # フォールバック: 従来のSnackBar
-                page.snack_bar = ft.SnackBar(ft.Text(t("error.list_operation").format(operation="削除", error=err)), open=True)
-                page.snack_bar.open = True
-                page.update()
+            NotificationSystem(page).show_error(t("error.list_operation").format(operation="削除", error=err))
 
     def add_list_item_in_add_mode(self, e: ft.ControlEvent, key_path: str):
         """
@@ -2818,24 +2742,13 @@ class FormManager(EventAwareManager):
             self.app_state["is_dirty"] = True
 
             # 完了通知
-            page.snack_bar = ft.SnackBar(
-                content=ft.Text(t("notification.new_item_added").format(path=key_path)),
-                action=t("dialog.close"),
-                duration=2000
-            )
-            page.update()
+            NotificationSystem(page).show_success(t("notification.new_item_added").format(path=key_path))
 
         except Exception as ex:
             print(f"[ERROR] Error adding list item in add mode: {ex}")
             import traceback
             print(traceback.format_exc())
-            page.snack_bar = ft.SnackBar(
-                content=ft.Text(t("notification.item_add_failed").format(error=str(ex))),
-                action=t("dialog.close"),
-                duration=3000,
-                bgcolor=ft.Colors.RED
-            )
-            page.update()
+            NotificationSystem(page).show_error(t("notification.item_add_failed").format(error=str(ex)))
 
     def delete_list_item_in_add_mode(self, e: ft.ControlEvent, key_path: str, index: int):
         """
@@ -2882,41 +2795,16 @@ class FormManager(EventAwareManager):
                 # フォームを更新
                 self.update_add_form()
 
-                # 完了通知(代替システム)
-                try:
-                    from notification_system import NotificationSystem
-                    notification_system = NotificationSystem(page)
-                    notification_system.show_info(t("notification.item_deleted").format(index=index))
-                except Exception as notif_ex:
-                    print(f"代替通知システムエラー: {notif_ex}")
-                    try:
-                        page.snack_bar = ft.SnackBar(
-                            content=ft.Text(t("notification.item_deleted").format(index=index)),
-                            action=t("dialog.close"),
-                            duration=2000
-                        )
-                        page.update()
-                    except:
-                        print("[WARNING] 全ての通知方法が失敗しました")
+                # 完了通知
+                NotificationSystem(page).show_info(t("notification.item_deleted").format(index=index))
             else:
-                page.snack_bar = ft.SnackBar(
-                    content=ft.Text(t("notification.item_not_found").format(path=key_path, index=index)),
-                    action=t("dialog.close"),
-                    duration=2000
-                )
-                page.update()
+                NotificationSystem(page).show_warning(t("notification.item_not_found").format(path=key_path, index=index))
 
         except Exception as ex:
             print(f"[ERROR] Error deleting list item in add mode: {ex}")
             import traceback
             print(traceback.format_exc())
-            page.snack_bar = ft.SnackBar(
-                content=ft.Text(t("notification.item_delete_failed").format(error=str(ex))),
-                action=t("dialog.close"),
-                duration=3000,
-                bgcolor=ft.Colors.RED
-            )
-            page.update()
+            NotificationSystem(page).show_error(t("notification.item_delete_failed").format(error=str(ex)))
     
     # ----- ノード追加・削除関連メソッド -----
     
@@ -2931,12 +2819,7 @@ class FormManager(EventAwareManager):
         page = e.page
 
         if not self.app_state["edit_buffer"]:
-            page.snack_bar = ft.SnackBar(
-                content=ft.Text(t("notification.no_data_to_add")),
-                action=t("dialog.close"),
-                duration=2000
-            )
-            page.update()
+            NotificationSystem(page).show_warning(t("notification.no_data_to_add"))
             return
 
         try:
@@ -2953,23 +2836,13 @@ class FormManager(EventAwareManager):
 
                 # ID値の妥当性チェック
                 if not node_id or str(node_id).strip() == "":
-                    page.snack_bar = ft.SnackBar(
-                        content=ft.Text(t("notification.id_field_required").format(field=id_key)),
-                        action=t("dialog.close"),
-                        duration=3000
-                    )
-                    page.update()
+                    NotificationSystem(page).show_error(t("notification.id_field_required").format(field=id_key))
                     return
 
                 # ID重複チェック
                 node_id_str = str(node_id)
                 if node_id_str in self.app_state["data_map"]:
-                    page.snack_bar = ft.SnackBar(
-                        content=ft.Text(t("notification.id_already_exists").format(id=node_id_str)),
-                        action=t("dialog.close"),
-                        duration=3000
-                    )
-                    page.update()
+                    NotificationSystem(page).show_error(t("notification.id_already_exists").format(id=node_id_str))
                     return
             else:
                 # IDが指定されていない場合は自動生成
@@ -3106,25 +2979,14 @@ class FormManager(EventAwareManager):
                 self.ui_controls["add_data_button"].update()
 
             # 完了通知
-            page.snack_bar = ft.SnackBar(
-                content=ft.Text(t("notification.node_added_success").format(id=node_id_str)),
-                action=t("dialog.close"),
-                duration=3000
-            )
-            page.update()
+            NotificationSystem(page).show_success(t("notification.node_added_success").format(id=node_id_str))
             print(f"[OK] Successfully added new node with ID: {node_id_str}")
 
         except Exception as ex:
             print(f"[ERROR] Error committing new node: {ex}")
             import traceback
             print(traceback.format_exc())
-            page.snack_bar = ft.SnackBar(
-                content=ft.Text(t("notification.new_node_add_failed").format(error=str(ex))),
-                action=t("dialog.close"),
-                duration=4000,
-                bgcolor=ft.Colors.RED
-            )
-            page.update()
+            NotificationSystem(page).show_error(t("notification.new_node_add_failed").format(error=str(ex)))
 
     def show_delete_confirmation(self, e: ft.ControlEvent):
         """
@@ -3251,25 +3113,6 @@ class FormManager(EventAwareManager):
             # 詳細フォームをクリア
             self.clear_detail_form()
 
-            # 完了通知(代替システム)
-            try:
-                from notification_system import NotificationSystem
-                notification_system = NotificationSystem(e.page)
-                notification_system.show_info(t("notification.node_deleted_success").format(id=node_id))
-            except Exception as notif_ex:
-                # フォールバック: 従来のSnackBar
-                print(f"代替通知システムエラー: {notif_ex}")
-                try:
-                    e.page.snack_bar = ft.SnackBar(
-                        content=ft.Text(t("notification.node_id_deleted").format(id=node_id)),
-                        action=t("dialog.close"),
-                        duration=3000
-                    )
-                    e.page.update()
-                    print("[OK] フォールバック：従来スナックバーを表示")
-                except:
-                    print("[WARNING] 全ての通知方法が失敗しました")
-
     def restore_form(self, e: ft.ControlEvent):
         """
         削除確認をキャンセルして元のフォームに戻す
@@ -3300,8 +3143,7 @@ class FormManager(EventAwareManager):
             key: 削除するフィールドのキー名
         """
         def close_dialog(dialog_result):
-            dialog.open = False
-            e.page.update()
+            e.page.close(dialog)
 
             if dialog_result:
                 self.delete_field(e, key_path, key)
@@ -3316,9 +3158,7 @@ class FormManager(EventAwareManager):
             actions_alignment=ft.MainAxisAlignment.END,
         )
 
-        e.page.dialog = dialog
-        dialog.open = True
-        e.page.update()
+        e.page.open(dialog)
 
     def delete_field(self, e: ft.ControlEvent, key_path: str, key: str):
         """
@@ -3341,33 +3181,14 @@ class FormManager(EventAwareManager):
             # 追加モードのフォームを更新
             self.update_add_form()
 
-            # フィールド削除通知(代替システム)
-            try:
-                from notification_system import NotificationSystem
-                notification_system = NotificationSystem(e.page)
-                notification_system.show_info(t("notification.field_deleted").format(field=key))
-            except Exception as notif_ex:
-                print(f"代替通知システムエラー: {notif_ex}")
-                try:
-                    e.page.snack_bar = ft.SnackBar(
-                        content=ft.Text(t("notification.field_deleted").format(field=key)),
-                        action=t("dialog.close"),
-                        duration=2000
-                    )
-                    e.page.update()
-                except:
-                    print("[WARNING] 全ての通知方法が失敗しました")
+            # フィールド削除通知
+            NotificationSystem(e.page).show_info(t("notification.field_deleted").format(field=key))
 
         except Exception as ex:
             print(f"[ERROR] Error deleting field: {ex}")
             import traceback
             print(traceback.format_exc())
-            e.page.snack_bar = ft.SnackBar(
-                content=ft.Text(t("notification.field_delete_failed").format(error=str(ex))),
-                action=t("dialog.close"),
-                duration=4000
-            )
-            e.page.update()
+            NotificationSystem(e.page).show_error(t("notification.field_delete_failed").format(error=str(ex)))
 
     def _on_add_field_click(self, e):
         """新規フィールド追加ボタンのクリックハンドラ"""

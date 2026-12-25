@@ -12,6 +12,7 @@ import json
 import os
 from collections import defaultdict
 from translation import t
+from notification_system import NotificationSystem
 
 
 class UIStateManager:
@@ -224,12 +225,7 @@ class UIStateManager:
         if is_add_mode and not self.app_state.get("tree_drag_locked", True):
             print("[LOCK] UIStateManager: 移動モード中は追加モードを使用できません")
             if self.page:
-                self.page.snack_bar = ft.SnackBar(
-                    content=ft.Text(t("ui.move_mode_add_disabled")),
-                    action="OK"
-                )
-                self.page.snack_bar.open = True
-                self.page.update()
+                NotificationSystem(self.page).show_warning(t("ui.move_mode_add_disabled"))
             return False
 
         # 現在の状態と同じなら何もしない
@@ -460,12 +456,7 @@ class UIStateManager:
         if not bypass_lock and not self.app_state.get("tree_drag_locked", True):
             print("[LOCK] UIStateManager: 移動モード中は編集できません")
             if self.page:
-                self.page.snack_bar = ft.SnackBar(
-                    content=ft.Text(t("ui.move_mode_warning")),
-                    action="OK"
-                )
-                self.page.snack_bar.open = True
-                self.page.update()
+                NotificationSystem(self.page).show_warning(t("ui.move_mode_warning"))
             return
 
         # 同じノードが再度選択された場合は何もしない

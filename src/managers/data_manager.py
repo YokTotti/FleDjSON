@@ -30,6 +30,7 @@ from logging_config import get_logger
 
 # 翻訳システムをインポート
 from translation import t
+from notification_system import NotificationSystem
 
 # ロガーの取得
 logger = get_logger(__name__)
@@ -126,9 +127,8 @@ class DataManager:
                     file_path, loader
                 )
                 
-                # 一時的な状態を設定
-                self.app_state["current_file"] = file_path
-                self.app_state["selected_node_id"] = None
+                # 一時的な状態を設定（current_fileは読み終えてから切り替える。途中や失敗後に保存すると、
+                # 前のデータで新しいファイルを上書きしてしまうため）
                 self.app_state["is_loading"] = True
                 
                 # UIコントロールの状態更新
@@ -149,20 +149,7 @@ class DataManager:
                 return self._process_loaded_data(file_path, data)
                 
         except Exception as e:
-            self._set_loading_state(False)
-            error_message = t("error.json_load_failed").format(error=str(e))
-            logger.error(error_message)
-            
-            # エラーメッセージを表示
-            if self.page:
-                self.page.snack_bar = ft.SnackBar(
-                    content=ft.Text(error_message),
-                    bgcolor=ft.Colors.RED,
-                    action=t("dialog.close")
-                )
-                self.page.snack_bar.open = True
-                self.page.update()
-            
+            self._report_load_error(e)
             return False
         finally:
             # 最後に読み込み状態を解除
@@ -192,7 +179,7 @@ class DataManager:
             return {
                 "status": "error",
                 "file_path": file_path,
-                "error": str(e)
+                "error": e.__context__ or e  # 行と列を伝えるため、元の例外を渡す
             }
     
     def _on_large_file_loaded(self, result: Dict[str, Any]) -> None:
@@ -202,20 +189,7 @@ class DataManager:
             return
             
         if result["status"] == "error":
-            self._set_loading_state(False)
-            error_message = t("error.json_load_failed").format(error=result['error'])
-            logger.error(error_message)
-            
-            # エラーメッセージを表示
-            if self.page:
-                self.page.snack_bar = ft.SnackBar(
-                    content=ft.Text(error_message),
-                    bgcolor=ft.Colors.RED,
-                    action=t("dialog.close")
-                )
-                self.page.snack_bar.open = True
-                self.page.update()
-            
+            self._on_loading_error(result["error"])
             return
         
         # データの処理を続行
@@ -224,18 +198,28 @@ class DataManager:
     def _on_loading_error(self, error: Exception) -> None:
         """読み込み中にエラーが発生したときに呼び出されるコールバック"""
         self._set_loading_state(False)
-        error_message = t("error.file_loading_error").format(error=str(error))
-        logger.error(error_message)
-        
-        # エラーメッセージを表示
-        if self.page:
-            self.page.snack_bar = ft.SnackBar(
-                content=ft.Text(error_message),
-                bgcolor=ft.Colors.RED,
-                action=t("dialog.close")
-            )
-            self.page.snack_bar.open = True
-            self.page.update()
+        # 読み込み中の表示を、開いたままのファイルの内容に戻す
+        file_path_text = self.ui_controls.get("selected_file_path_text")
+        if file_path_text:
+            file_path_text.value = os.path.basename(self.app_state.get("current_file") or "")
+            file_path_text.update()
+        analysis_text = self.ui_controls.get("analysis_result_summary_text")
+        if self.app_state.get("current_file"):
+            self._update_analysis_result_display(self.app_state.get("analysis_results"))
+        elif analysis_text:
+            analysis_text.value = t("analysis.placeholder")
+            analysis_text.update()
+        self._report_load_error(error)
+    
+    def _report_load_error(self, error: Exception) -> None:
+        """ファイルを読み込めなかった理由を記録し、画面に通知する"""
+        if isinstance(error, json.JSONDecodeError):
+            location = t("error.json_parse_location").format(line=error.lineno, col=error.colno)
+            message = f"{t('error.json_parse_failed').format(error=error.msg)} ({location})"
+        else:
+            message = t("error.json_load_failed").format(error=str(error))
+        logger.error(message)
+        NotificationSystem(self.page).show_error(message)
     
     def _set_loading_state(self, is_loading: bool, message: str = None) -> None:
         """読み込み状態を設定する"""
@@ -495,22 +479,7 @@ class DataManager:
             error_message = t("error.json_processing_failed").format(error=str(e))
             logger.error(error_message)
             
-            # エラーメッセージを表示
-            if self.page:
-                try:
-                    from notification_system import NotificationSystem
-                    notification_system = NotificationSystem(self.page)
-                    notification_system.show_error(error_message)
-                except Exception:
-                    # フォールバック: 従来のSnackBar
-                    self.page.snack_bar = ft.SnackBar(
-                        content=ft.Text(error_message),
-                        bgcolor=ft.Colors.RED,
-                        action=t("dialog.close")
-                    )
-                    self.page.snack_bar.open = True
-                    self.page.update()
-            
+            NotificationSystem(self.page).show_error(error_message)
             return False
     
     def _update_recent_files(self, file_path: str) -> None:
@@ -542,6 +511,8 @@ class DataManager:
         """
         現在のデータをJSONファイルとして保存する
         
+        失敗したときは理由を画面に通知する。成功したときの通知は呼び出し側で出す。
+        
         Args:
             file_path: 保存先のファイルパス
             
@@ -553,6 +524,7 @@ class DataManager:
             
             if self.app_state.get("raw_data") is None:
                 logger.error("No data to save.")
+                NotificationSystem(self.page).show_warning(t("error.no_data_to_save"))
                 return False
             
             # 保存前に空のテンプレートアイテムを削除
@@ -578,27 +550,11 @@ class DataManager:
             if self.page:
                 self.page.title = f"FleDjSON - {os.path.basename(file_path)}"
                 self.page.update()
-                
-                # 保存成功メッセージ
-                self.page.snack_bar = ft.SnackBar(
-                    content=ft.Text(t("notification.file_saved").format(filename=os.path.basename(file_path))),
-                    bgcolor=ft.Colors.GREEN_700,
-                )
-                self.page.snack_bar.open = True
-                self.page.update()
             
             return True
         except Exception as e:
             logger.error(f"Error saving JSON file: {str(e)}")
-            
-            if self.page:
-                self.page.snack_bar = ft.SnackBar(
-                    content=ft.Text(t("notification.file_save_failed").format(error=str(e))),
-                    bgcolor=ft.Colors.RED,
-                )
-                self.page.snack_bar.open = True
-                self.page.update()
-                
+            NotificationSystem(self.page).show_error(t("notification.file_save_failed").format(error=str(e)))
             return False
     
     @performance_log(label="Build Data Map and Tree")
@@ -1466,30 +1422,13 @@ class DataManager:
                 form_manager.clear_detail_form()
                 form_manager.update_detail_buttons_state()
 
-        # 削除成功メッセージ（代替システム）
+        # 削除成功メッセージ
         if self.page:
-            try:
-                from notification_system import NotificationSystem
-                notification_system = NotificationSystem(self.page)
-                child_count = len(nodes_to_delete) - 1
-                if child_count > 0:
-                    notification_system.show_info(t("notification.node_deleted_with_children", default=f"ノード '{node_id}' とその子孫 ({child_count}個) を削除しました").format(id=node_id, count=child_count))
-                else:
-                    notification_system.show_info(t("notification.node_deleted_success").format(id=node_id))
-            except Exception as notif_ex:
-                # フォールバック: 従来のSnackBar
-                print(f"代替通知システムエラー: {notif_ex}")
-                try:
-                    self.page.snack_bar = ft.SnackBar(
-                        content=ft.Text(t("notification.node_deleted_with_children", default=f"ノード '{node_id}' とその子孫 ({len(nodes_to_delete) -1}個) を削除しました。").format(id=node_id, count=len(nodes_to_delete) -1)),
-                        bgcolor=ft.Colors.GREEN_ACCENT_700,
-                        duration=4000
-                    )
-                    self.page.snack_bar.open = True
-                    self.page.update()
-                    print("[OK] フォールバック：従来スナックバーを表示")
-                except:
-                    print("[WARNING] 全ての通知方法が失敗しました")
+            child_count = len(nodes_to_delete) - 1
+            if child_count > 0:
+                NotificationSystem(self.page).show_info(t("notification.node_deleted_with_children", default=f"ノード '{node_id}' とその子孫 ({child_count}個) を削除しました").format(id=node_id, count=child_count))
+            else:
+                NotificationSystem(self.page).show_info(t("notification.node_deleted_success").format(id=node_id))
             
         return True
     

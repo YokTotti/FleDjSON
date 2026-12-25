@@ -11,7 +11,7 @@ from flet import (
     AppBar, ElevatedButton, FilePicker, Page, Row, Text, TextField, Theme, ThemeMode, Container,
     Icons, Colors, Draggable, DragTarget, ControlEvent, Ref, FilePickerResultEvent, Column,
     Checkbox, Divider, ScrollMode, MainAxisAlignment, CrossAxisAlignment,
-    TextButton, SnackBar, Border, BorderRadius, BorderSide, Alignment, Icon
+    TextButton, Border, BorderRadius, BorderSide, Alignment, Icon
 )
 from debug_control import print_init
 from typing import Optional, Dict, List, Any, Union, Tuple, Callable
@@ -40,7 +40,7 @@ from event_integration import setup_event_integration
 from json_template import JSONTemplate, create_json_template, FieldType, FieldRole
 
 # フィードバックマネージャをインポート
-from feedback import create_feedback_manager, with_feedback
+from feedback import OperationStatus, create_feedback_manager, with_feedback
 
 # エラーハンドラーをインポート
 from error_handling import (
@@ -623,35 +623,11 @@ class FleDjSONApp:
                 if feedback_manager:
                     feedback_manager.update_operation(operation_id, 30, t("loading.analyzing_file").format(filename=file_name))
                 
-                try:
-                    data_manager.load_json_file(file_path)
-                except json.JSONDecodeError as json_err:
-                    # JSONパースエラーを詳細情報付きで処理
-                    error_message = t("error.json_parse_failed").format(error=str(json_err))
-                    line_col = t("error.json_parse_location").format(line=json_err.lineno, col=json_err.colno)
-                    
-                    # EventHub経由でエラーを通知
-                    if self.app_state.get("event_hub"):
-                        self.app_state["event_hub"].publish(
-                            EventType.ERROR_DATA_PROCESSING,
-                            {
-                                "file": file_name,
-                                "error": str(json_err),
-                                "line": json_err.lineno,
-                                "column": json_err.colno
-                            },
-                            "file_loader",
-                            EventPriority.HIGH
-                        )
-                    
-                    raise AppError(
-                        f"{error_message} ({line_col})",
-                        severity=ErrorSeverity.ERROR,
-                        category=ErrorCategory.DATA_PROCESSING,
-                        recovery_actions=[RecoveryAction.RETRY, RecoveryAction.CANCEL],
-                        original_exception=json_err,
-                        context={"file_path": file_path, "line": json_err.lineno, "column": json_err.colno}
-                    )
+                # 読み込めなかった理由はDataManagerが通知する
+                if not data_manager.load_json_file(file_path):
+                    if feedback_manager:
+                        feedback_manager.complete_operation(operation_id, status=OperationStatus.ERROR)
+                    return
                 
                 # 中間進捗更新
                 if feedback_manager:
@@ -822,9 +798,11 @@ class FleDjSONApp:
                         if error_handler and hasattr(error_handler, 'logger'):
                             error_handler.logger.info(f"バックアップファイルを作成しました: {backup_file}")
                     
-                    # ファイル保存
+                    # ファイル保存（失敗した理由はDataManagerが通知する）
                     if not data_manager.save_json_file(file_path):
-                        raise OSError(file_path)
+                        if feedback_manager:
+                            feedback_manager.complete_operation(operation_id, status=OperationStatus.ERROR)
+                        return
                     
                 except (IOError, PermissionError) as io_err:
                     # 書き込み関連のエラー
@@ -837,9 +815,10 @@ class FleDjSONApp:
                         context={"file_path": file_path}
                     )
                 
-                # 操作完了を通知（通知は削除）
+                # 操作完了を通知
                 if feedback_manager:
                     feedback_manager.complete_operation(operation_id)
+                NotificationSystem(self.page).show_save_success(file_name)
                 
                 # current_fileを更新
                 self.app_state["current_file"] = file_path
@@ -940,14 +919,7 @@ class FleDjSONApp:
             if feedback_manager and operation_id:
                 feedback_manager.error_operation(operation_id, error_message)
             else:
-                # FeedbackManagerがない場合は従来のSnackBarを使用
-                self.page.snack_bar = SnackBar(
-                    content=Text(error_message),
-                    action=t("dialog.close"),
-                    bgcolor=ft.Colors.RED,
-                    open=True
-                )
-                self.page.update()
+                NotificationSystem(self.page).show_error(error_message)
             
             # ErrorHandlerでエラーを処理
             if error_handler:
@@ -964,11 +936,7 @@ class FleDjSONApp:
     def trigger_save_as_dialog(self):
         """名前を付けて保存ダイアログを表示"""
         if self.app_state.get("raw_data") is None:
-            self.page.snack_bar = SnackBar(
-                content=Text(t("error.no_data_to_save")),
-                open=True
-            )
-            self.page.update()
+            NotificationSystem(self.page).show_warning(t("error.no_data_to_save"))
             return
 
         suggested_filename = os.path.basename(self.app_state.get("current_file", "")) or "data.json"
@@ -1626,8 +1594,9 @@ class FleDjSONApp:
             form_manager.save_changes(dummy_event)
         
         try:
+            # 失敗した理由はDataManagerが通知する
             if not data_manager.save_json_file(file_path):
-                raise OSError(file_path)
+                return False
             
             # 削除フラグをリセット
             self.app_state["node_deleted_since_last_save"] = False
@@ -1646,19 +1615,7 @@ class FleDjSONApp:
                 except Exception as update_ex:
                     print(f"[WARNING] 保存ボタンの更新に失敗: {update_ex}")
             
-            # フィードバック表示
-            # NotificationSystemを優先的に使用
-            try:
-                from notification_system import NotificationSystem
-                notification_system = NotificationSystem(self.page)
-                notification_system.show_ctrl_s_save()
-                print("[OK] Ctrl+S保存の通知を表示しました（NotificationSystem）")
-            except Exception as notif_ex:
-                # フォールバック: FeedbackManagerを使用
-                print(f"NotificationSystemエラー: {notif_ex}")
-                feedback_manager = self.managers.get("feedback_manager")
-                if feedback_manager:
-                    feedback_manager.show_success(t("notification.file_saved_success").format(filename=os.path.basename(file_path)))
+            NotificationSystem(self.page).show_ctrl_s_save()
             
             return True
         except Exception as e:
