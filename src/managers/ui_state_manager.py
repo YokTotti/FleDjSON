@@ -14,6 +14,17 @@ from collections import defaultdict
 from translation import t
 from notification_system import NotificationSystem
 
+# ほかのマネージャーと共有する状態と、app_stateでのキー
+APP_STATE_KEYS = {
+    "is_add_mode": "add_mode",
+    "is_edit_mode": "is_dirty",
+    "is_delete_confirm_mode": "delete_confirm_mode",
+    "is_tree_view_dirty": "tree_view_dirty",
+    "is_detail_form_dirty": "detail_form_dirty",
+    "is_loading": "is_loading",
+    "selected_node_id": "selected_node_id",
+}
+
 
 class UIStateManager:
     """
@@ -21,6 +32,8 @@ class UIStateManager:
     
     アプリケーション全体のUI状態を一箇所で管理し、状態の整合性を保証する
     各UIコンポーネントの表示/非表示、有効/無効状態、選択状態などを管理
+
+    APP_STATE_KEYSの状態はほかのマネージャーも直接書き換えるため、値を別に持たず、常にapp_stateを読み書きする。
     
     Attributes:
         app_state (Dict): アプリケーションの状態を保持する辞書
@@ -44,26 +57,16 @@ class UIStateManager:
         self.page = page or app_state.get("page")
         self.app = app_instance  # FlexiJSONEditorAppインスタンスへの参照
         
-        # UI状態フラグ
+        # このクラスだけが使うUI状態
         self._ui_state = {
-            "is_loading": False,               # データロード中フラグ
-            "is_tree_view_dirty": False,       # ツリービュー更新必要フラグ
-            "is_detail_form_dirty": False,     # 詳細フォーム更新必要フラグ
             "is_search_mode": False,           # 検索モードフラグ
-            "is_add_mode": False,              # 追加モードフラグ
-            "is_edit_mode": False,             # 編集モードフラグ
-            "is_delete_confirm_mode": False,   # 削除確認モードフラグ
             "current_view": "tree",            # 現在のビュー(tree/detail/add)
             "form_type": None,                 # 現在のフォームタイプ
-            "selected_node_id": None,          # 選択されたノードID
             "control_states": {},              # コントロールの状態を保持する辞書
         }
         
         # 状態変更コールバック
         self._callbacks = defaultdict(list)
-        
-        # 初期化時にapp_stateから状態を同期
-        self._sync_from_app_state()
         
         # 環境変数に基づく初期化メッセージ
         from debug_control import print_init
@@ -78,54 +81,25 @@ class UIStateManager:
             if "must be added to the page first" not in str(e):
                 print(f"[WARNING] {control_name}.update()エラー: {e}")
     
-    def _sync_from_app_state(self):
-        """app_stateの状態をUIStateManagerに同期"""
-        self._ui_state["is_add_mode"] = self.app_state.get("add_mode", False)
-        self._ui_state["is_edit_mode"] = self.app_state.get("is_dirty", False)
-        self._ui_state["is_delete_confirm_mode"] = self.app_state.get("delete_confirm_mode", False)
-        self._ui_state["is_tree_view_dirty"] = self.app_state.get("tree_view_dirty", False)
-        self._ui_state["is_detail_form_dirty"] = self.app_state.get("detail_form_dirty", False)
-        self._ui_state["is_loading"] = self.app_state.get("is_loading", False)
-        self._ui_state["selected_node_id"] = self.app_state.get("selected_node_id")
-
-        # 現在のビューの推定
-        if self.app_state.get("add_mode", False):
-            self._ui_state["current_view"] = "add"
-        elif self.app_state.get("selected_node_id") is not None:
-            self._ui_state["current_view"] = "detail"
-        else:
-            self._ui_state["current_view"] = "tree"
-
-    def _sync_to_app_state(self):
-        """UIStateManagerの状態をapp_stateに同期(双方向の整合性を保つ)"""
-        self.app_state["add_mode"] = self._ui_state["is_add_mode"]
-        self.app_state["is_dirty"] = self._ui_state["is_edit_mode"]
-        self.app_state["delete_confirm_mode"] = self._ui_state["is_delete_confirm_mode"]
-        self.app_state["tree_view_dirty"] = self._ui_state["is_tree_view_dirty"]
-        self.app_state["detail_form_dirty"] = self._ui_state["is_detail_form_dirty"]
-        self.app_state["is_loading"] = self._ui_state["is_loading"]
-
-        # ノード選択状態が変更された場合のみ更新
-        if self._ui_state["selected_node_id"] != self.app_state.get("selected_node_id"):
-            self.app_state["selected_node_id"] = self._ui_state["selected_node_id"]
-    
     # ----- 状態取得メソッド -----
     
     def get_state(self, key: str) -> Any:
         """UI状態を取得"""
+        if key in APP_STATE_KEYS:
+            return self.app_state.get(APP_STATE_KEYS[key])
         return self._ui_state.get(key)
     
     def is_loading(self) -> bool:
         """ロード中かどうかを返す"""
-        return self._ui_state["is_loading"]
+        return bool(self.get_state("is_loading"))
     
     def is_tree_view_dirty(self) -> bool:
         """ツリービューの更新が必要かどうかを返す"""
-        return self._ui_state["is_tree_view_dirty"]
+        return bool(self.get_state("is_tree_view_dirty"))
     
     def is_detail_form_dirty(self) -> bool:
         """詳細フォームの更新が必要かどうかを返す"""
-        return self._ui_state["is_detail_form_dirty"]
+        return bool(self.get_state("is_detail_form_dirty"))
     
     def is_search_mode(self) -> bool:
         """検索モードかどうかを返す"""
@@ -133,15 +107,15 @@ class UIStateManager:
     
     def is_add_mode(self) -> bool:
         """追加モードかどうかを返す"""
-        return self._ui_state["is_add_mode"]
+        return bool(self.get_state("is_add_mode"))
     
     def is_edit_mode(self) -> bool:
         """編集モードかどうかを返す"""
-        return self._ui_state["is_edit_mode"]
+        return bool(self.get_state("is_edit_mode"))
     
     def is_delete_confirm_mode(self) -> bool:
         """削除確認モードかどうかを返す"""
-        return self._ui_state["is_delete_confirm_mode"]
+        return bool(self.get_state("is_delete_confirm_mode"))
     
     def get_current_view(self) -> str:
         """現在のビューを返す(tree/detail/add)"""
@@ -153,7 +127,7 @@ class UIStateManager:
     
     def get_selected_node_id(self) -> Optional[str]:
         """選択されたノードIDを返す"""
-        return self._ui_state["selected_node_id"]
+        return self.get_state("selected_node_id")
     
     def get_control_state(self, control_name: str) -> Dict[str, Any]:
         """特定のコントロールの状態を取得"""
@@ -169,17 +143,18 @@ class UIStateManager:
             key: 更新する状態のキー
             value: 設定する値
         """
-        if key in self._ui_state and self._ui_state[key] != value:
-            old_value = self._ui_state[key]
-            self._ui_state[key] = value
-            
+        if key not in APP_STATE_KEYS and key not in self._ui_state:
+            return
+
+        old_value = self.get_state(key)
+        if old_value != value:
+            if key in APP_STATE_KEYS:
+                self.app_state[APP_STATE_KEYS[key]] = value
+            else:
+                self._ui_state[key] = value
+
             # 状態変更通知
             self._notify_state_change(key, old_value, value)
-            
-            # app_stateとの同期
-            if key in ["is_add_mode", "is_edit_mode", "is_delete_confirm_mode", "selected_node_id", 
-                      "is_tree_view_dirty", "is_detail_form_dirty", "is_loading"]:
-                self._sync_to_app_state()
     
     def set_loading(self, is_loading: bool):
         """ロード中状態を設定"""
@@ -229,12 +204,13 @@ class UIStateManager:
             return False
 
         # 現在の状態と同じなら何もしない
-        if self._ui_state["is_add_mode"] == is_add_mode:
+        if self.is_add_mode() == is_add_mode:
             return True
 
         # 状態を更新
         self.set_state("is_add_mode", is_add_mode)
-        self.app_state["add_mode"] = is_add_mode
+        # 開始時も終了時も編集バッファを空にするため、未保存の状態も解除する
+        self.set_edit_mode(False)
 
         if is_add_mode:
             # 追加モード開始時の処理
@@ -353,19 +329,9 @@ class UIStateManager:
     
     def reset_ui_state(self):
         """UI状態を初期状態にリセット"""
-        self._ui_state.update({
-            "is_loading": False,
-            "is_tree_view_dirty": False,
-            "is_detail_form_dirty": False,
-            "is_search_mode": False,
-            "is_add_mode": False,
-            "is_edit_mode": False,
-            "is_delete_confirm_mode": False,
-            "current_view": "tree",
-            "form_type": None,
-            "selected_node_id": None,
-        })
-        self._sync_to_app_state()
+        self._ui_state.update({"is_search_mode": False, "current_view": "tree", "form_type": None})
+        for name in APP_STATE_KEYS.values():
+            self.app_state[name] = None if name == "selected_node_id" else False
         
     # ----- 状態変更通知のコールバック管理 -----
     
@@ -471,20 +437,17 @@ class UIStateManager:
             # 追加モード関連の状態をクリア
             if "removed_fields" in self.app_state:
                 self.app_state["removed_fields"].clear()
-            # 編集バッファをクリア
-            self.app_state["edit_buffer"].clear()
 
         # 編集中の変更があれば破棄
         if self.is_edit_mode():
             print("[WARNING] UIStateManager: 未保存の変更を破棄")
-            # 変更を破棄
-            self.app_state["edit_buffer"].clear()
             self.set_edit_mode(False)
+        # 前のノードの入力内容を次のノードに持ち込まない
+        self.app_state["edit_buffer"].clear()
 
         # 選択状態を更新
         old_selected_id = self.app_state.get("selected_node_id")
-        self.app_state["selected_node_id"] = node_id
-        self._ui_state["selected_node_id"] = node_id
+        self.set_state("selected_node_id", node_id)
 
         # UIマネージャーのインスタンスを取得
         ui_manager = self.app_state.get('ui_manager')
@@ -540,8 +503,7 @@ class UIStateManager:
             # 追加モードは維持する
             # ノード選択状態だけをクリア
             node_id = self.app_state.get("selected_node_id")
-            self.app_state["selected_node_id"] = None
-            self._ui_state["selected_node_id"] = None
+            self.set_state("selected_node_id", None)
 
             # ハイライト解除
             ui_manager = self.app_state.get('ui_manager')
@@ -562,8 +524,7 @@ class UIStateManager:
 
         # 選択解除
         node_id = self.app_state.get("selected_node_id")
-        self.app_state["selected_node_id"] = None
-        self._ui_state["selected_node_id"] = None
+        self.set_state("selected_node_id", None)
 
         # ハイライト解除
         ui_manager = self.app_state.get('ui_manager')

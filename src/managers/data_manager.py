@@ -687,6 +687,23 @@ class DataManager:
                     stack.append(value)
         return None
 
+    def _tree_ids(self) -> Set[str]:
+        """ツリーのノードになっているIDの集合を返す"""
+        return set(self.app_state["root_ids"]).union(*self.app_state["children_map"].values())
+
+    @staticmethod
+    def _owner_id(node_id: str, tree_ids: Set[str]) -> str:
+        """
+        ノードの内側の要素に付けた表示用のID("a.profile"や"a.items[0]")から、もとのノードのID("a")を返す
+
+        内側の要素でなければ、そのまま返す。
+        """
+        if node_id not in tree_ids:
+            for index in range(len(node_id) - 1, 0, -1):
+                if node_id[index] in ".[" and node_id[:index] in tree_ids:
+                    return node_id[:index]
+        return node_id
+
     def refresh_view(self) -> None:
         """
         入れ子表示のノードとツリーを、変更後のraw_dataに合わせて作り直す
@@ -699,15 +716,22 @@ class DataManager:
 
         selected_id = self.app_state.get("selected_node_id")
         selected = self.app_state["data_map"].get(selected_id)
+        if selected is not None:
+            owner_id = self._owner_id(selected_id, self._tree_ids())
+            owner = self.app_state["data_map"].get(owner_id)
         self._build_nested_view()
 
         if selected is not None:
             data_map = self.app_state["data_map"]
-            new_id = next((node_id for node_id, node in data_map.items() if node is selected), None)
+
+            def find_id(target: Any) -> Optional[str]:
+                return next((node_id for node_id, node in data_map.items() if node is target), None)
+
+            new_id = find_id(selected)
             if new_id is None and self._find_container(selected) is not None:
                 # リストなど、ノードとして登録されない内部要素を選択している場合
-                data_map[selected_id] = selected
-                new_id = selected_id
+                new_id = f"{find_id(owner) or owner_id}{selected_id[len(owner_id):]}"
+                data_map[new_id] = selected
             self.app_state["selected_node_id"] = new_id
 
         search_manager = self.app_state.get("search_manager")
@@ -1034,7 +1058,7 @@ class DataManager:
                 else:
                     # インデックスに含まれていなければ個別に追加
                     print(f"[WARNING] ノードID '{new_node_id}' が検索インデックスに見つからないため、個別に追加します")
-                    search_manager.update_search_index(node_id=new_node_id)
+                    search_manager.update_search_index()
                     print(f"[OK] ノードID '{new_node_id}' の検索インデックスを個別に更新しました")
                 
                 # 特定のキーワード('dev')が検索できることを確認
@@ -1120,16 +1144,24 @@ class DataManager:
             if isinstance(links, list):
                 links[:] = [like(link, new_ids[str(link)]) if str(link) in new_ids else link for link in links]
 
-        def renamed(node_id: str) -> str:
-            return str(new_ids.get(node_id, node_id))
+        old_tree_ids = self._tree_ids()
 
-        self.app_state["data_map"] = {renamed(node_id): node for node_id, node in data_map.items()}
+        def renamed(node_id: str) -> str:
+            owner_id = self._owner_id(node_id, old_tree_ids)
+            return f"{new_ids.get(owner_id, owner_id)}{node_id[len(owner_id):]}"
+
         self.app_state["children_map"] = {
             renamed(parent_id): [renamed(child_id) for child_id in child_ids]
             for parent_id, child_ids in self.app_state["children_map"].items()
         }
         self.app_state["root_ids"] = [renamed(node_id) for node_id in self.app_state["root_ids"]]
-        if self.app_state.get("selected_node_id") in new_ids:
+        tree_ids = self._tree_ids()
+        self.app_state["data_map"] = {
+            renamed(node_id): node for node_id, node in data_map.items()
+            # 内側の要素の新しいIDが、別のノードのIDと重なる場合はノードを優先する
+            if node_id in old_tree_ids or renamed(node_id) not in tree_ids
+        }
+        if self.app_state.get("selected_node_id"):
             self.app_state["selected_node_id"] = renamed(self.app_state["selected_node_id"])
         return True
 
@@ -1235,7 +1267,7 @@ class DataManager:
                 del container[key]
             # ツリー表示時に追加された、さらに内側の要素も外す
             inner = (f"{node_id}.", f"{node_id}[")
-            tree_ids = set(self.app_state["root_ids"]).union(*self.app_state["children_map"].values())
+            tree_ids = self._tree_ids()
             self.app_state["data_map"] = {
                 key: node for key, node in data_map.items() if key in tree_ids or not key.startswith(inner)
             }
@@ -1278,7 +1310,6 @@ class DataManager:
         if ui_state_manager:
             # UIStateManagerを通じてUI状態を更新
             ui_state_manager.set_tree_view_dirty(True)
-            ui_state_manager.deselect_node()
             ui_state_manager.refresh_ui()
         else:
             # 個別にUI要素を更新（UIStateManagerが利用できない場合のフォールバック）

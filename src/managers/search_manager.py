@@ -435,8 +435,13 @@ class SearchManager(EventAwareManager):
 
         return filtered_paths
 
-    def perform_search(self) -> None:
-        """検索を実行し結果を更新"""
+    def perform_search(self, select_first: bool = True) -> None:
+        """
+        検索を実行し結果を更新
+
+        Args:
+            select_first: 最初の結果のノードを開くかどうか
+        """
         # 検索が空の場合は結果をクリア
         if not self.search_term:
             self.clear_search_results()
@@ -512,7 +517,10 @@ class SearchManager(EventAwareManager):
             self.search_results.append(result)
 
         # 検索結果の処理
-        self.current_search_index = -1  # 初期化
+        selected_id = self.app_state.get("selected_node_id")
+        self.current_search_index = next(
+            (index for index, result in enumerate(self.search_results) if result["id"] == selected_id), -1
+        )
 
         # 検索結果の表示を更新
         self.update_search_results_display()
@@ -522,7 +530,8 @@ class SearchManager(EventAwareManager):
 
         # 検索結果がある場合は最初の結果を選択
         if self.search_results:
-            self.select_search_result(0)
+            if select_first:
+                self.select_search_result(0)
             # select_search_result後も結果が存在するか確認してからアクセス
             if self.search_results and 0 <= self.current_search_index < len(self.search_results):
                 print(
@@ -549,7 +558,7 @@ class SearchManager(EventAwareManager):
         
         # ナビゲーションボタンの有効/無効を更新
         self.prev_button.disabled = total_results <= 1 or self.current_search_index <= 0
-        self.next_button.disabled = total_results <= 1 or self.current_search_index >= total_results - 1
+        self.next_button.disabled = self.current_search_index >= total_results - 1
         
         # "検索結果なし"メッセージの表示/非表示
         self.no_results_message.visible = total_results == 0 and self.search_term != ""
@@ -836,362 +845,12 @@ class SearchManager(EventAwareManager):
         
         return search_ui
         
-    def update_search_index(self, node_id: Optional[str] = None) -> None:
-        """
-        検索インデックスを更新する
-        
-        Args:
-            node_id: 更新するノードのID。Noneの場合は全インデックスを再構築
-        """
-        print(f"[UPDATE] 検索インデックスを更新します: node_id={node_id}")
-        
-        # デバッグ: 更新前のインデックス状態
-        print(f"[UPDATE] 更新前のインデックス: {len(self.search_index)}ノード")
-        node_ids_before = [item['id'] for item in self.search_index]
-        print(f"[UPDATE] 更新前のノードID: {node_ids_before[:10]}..." if len(node_ids_before) > 10 else f"[UPDATE] 更新前のノードID: {node_ids_before}")
-        
-        # 全インデックス再構築
-        if node_id is None:
-            # データが変更された場合は検索インデックスを完全に再構築
-            self.search_index = []
-            self.build_search_index()
-            
-            # デバッグ: 再構築後のインデックス状態
-            node_ids_after = [item['id'] for item in self.search_index]
-            print(f"[OK] 検索インデックスを再構築しました({len(self.search_index)}ノード)")
-            print(f"[OK] 再構築後のノードID: {node_ids_after[:10]}..." if len(node_ids_after) > 10 else f"[OK] 再構築後のノードID: {node_ids_after}")
-            
-            # 検索語があれば再検索を強制実行
-            if hasattr(self, 'search_term') and self.search_term:
-                # self.search_indexの状態を確認
-                self.perform_search()
-            return
-            
-        # 特定ノードの更新
-        if node_id and self.app_state.get("data_map") and node_id in self.app_state["data_map"]:
-            # 更新対象のノードとその子ノードのIDリスト
-            updated_nodes = []
-            
-            # 更新対象ノードのIDを収集
-            updated_nodes.append(node_id)
-            
-            # 子ノードも再帰的に収集
-            children_key = self.app_state.get("children_key", "children")
-            def collect_child_nodes(parent_id):
-                node_data = self.app_state["data_map"].get(parent_id)
-                if not node_data or not isinstance(node_data, dict):
-                    return
-                
-                # children_mapから子ノードを取得
-                children = self.app_state["children_map"].get(parent_id, [])
-                for child_id in children:
-                    if child_id not in updated_nodes:
-                        updated_nodes.append(child_id)
-                        collect_child_nodes(child_id)
-                
-                # 直接データから子ノードを取得(配列やネストしたオブジェクト向け)
-                if children_key in node_data and isinstance(node_data[children_key], list):
-                    id_key = self.app_state.get("id_key", "id")
-                    for child in node_data[children_key]:
-                        if isinstance(child, dict) and id_key in child:
-                            child_id = str(child[id_key])
-                            if child_id not in updated_nodes:
-                                updated_nodes.append(child_id)
-                                collect_child_nodes(child_id)
-            
-            # 子ノードを収集
-            collect_child_nodes(node_id)
-            
-            print(f"  更新対象ノード: {updated_nodes}")
-            
-            # 対象ノードのデータを取得
-            node_data = self.app_state["data_map"].get(node_id)
-            if not node_data or not isinstance(node_data, dict):
-                print(f"[WARNING] ノード '{node_id}' が辞書型ではないため、処理をスキップします。")
-                return
-                
-            # 検索テキストに含める追加データ(ネストされた値、子ノードなど)
-            additional_texts = []
-            
-            # 編集された可能性のある子要素からテキストを抽出する特別処理
-            for child_key, child_value in node_data.items():
-                if child_key == "children_key":
-                    continue  # children_keyは別途処理
-                
-                if isinstance(child_value, dict):
-                    # 辞書全体の文字列表現を追加
-                    dict_str = str(child_value)
-                    additional_texts.append(dict_str)
-                    print(f"  抽出: 辞書型フィールド '{child_key}' の全体「{dict_str[:50]}...」を検索テキストに追加")
-                    
-                    # 辞書のすべてのキーと値を再帰的に抽出
-                    for k, v in child_value.items():
-                        # キーを追加
-                        additional_texts.append(k)
-                        # 値の型に応じた処理
-                        if isinstance(v, (str, int, float, bool)):
-                            # プリミティブ値は文字列に変換
-                            v_str = str(v)
-                            additional_texts.append(v_str)
-                            print(f"  抽出: '{child_key}.{k}' の値「{v_str}」を検索テキストに追加")
-                        elif isinstance(v, dict):
-                            # ネストされた辞書も処理
-                            v_str = str(v)
-                            additional_texts.append(v_str)
-                            print(f"  抽出: ネストされた辞書 '{child_key}.{k}' の全体「{v_str[:50]}...」を追加")
-                            # 個別の値も処理
-                            for inner_k, inner_v in v.items():
-                                additional_texts.append(inner_k)
-                                inner_v_str = str(inner_v)
-                                additional_texts.append(inner_v_str)
-                                print(f"  抽出: 内部値 '{child_key}.{k}.{inner_k}' = 「{inner_v_str}」を追加")
-                        elif isinstance(v, list):
-                            # ネストされたリストも処理
-                            v_str = str(v)
-                            additional_texts.append(v_str)
-                            for i, item in enumerate(v):
-                                item_str = str(item)
-                                additional_texts.append(item_str)
-                                print(f"  抽出: '{child_key}.{k}[{i}]' の値「{item_str}」を追加")
-                elif isinstance(child_value, list):
-                    # リスト全体の文字列表現を追加
-                    list_str = str(child_value)
-                    additional_texts.append(list_str)
-                    print(f"  抽出: リスト型フィールド '{child_key}' の全体「{list_str[:50]}...」を検索テキストに追加")
-                    
-                    # リストの各要素も処理
-                    for i, item in enumerate(child_value):
-                        item_str = str(item)
-                        additional_texts.append(item_str)
-                        print(f"  抽出: '{child_key}[{i}]' の値「{item_str}」を追加")
-                        # 特別に対象とするキーワード('a', 'b', 'ccc'など問題が報告されているキーワード)を追加
-                        if item_str in ['a', 'b', 'ccc'] or (isinstance(item, dict) and any(str(v) in ['a', 'b', 'ccc'] for v in item.values())):
-                            special_str = str(item)
-                            additional_texts.append(special_str)
-                            print(f"  特別処理: キーワード '{special_str}' を検索テキストに追加")
-                            
-                        # 辞書型の要素の場合は、さらに詳細に処理
-                        if isinstance(item, dict):
-                            for item_k, item_v in item.items():
-                                additional_texts.append(item_k)
-                                item_v_str = str(item_v)
-                                additional_texts.append(item_v_str)
-                                print(f"  抽出: '{child_key}[{i}].{item_k}' の値「{item_v_str}」を追加")
-                else:
-                    # その他の値(プリミティブ型)も追加
-                    value_str = str(child_value)
-                    additional_texts.append(value_str)
-                    print(f"  抽出: フィールド '{child_key}' の値「{value_str}」を追加")
-            
-            # 更新対象のノードを検索インデックスから削除
-            self.search_index = [item for item in self.search_index if item["id"] not in updated_nodes]
-            print(f"  更新前の中間インデックス: 削除後={len(self.search_index)}ノード")
-            
-            # 更新対象のノードを再インデックス化
-            added_items = []
-
-            # ループ外に関数を定義（B023警告回避）
-            def extract_searchable_text(obj, prefix, fields_list):
-                """オブジェクトから検索可能なテキストを再帰的に抽出"""
-                if isinstance(obj, dict):
-                    # 辞書全体を文字列として追加(JSON構造全体で検索できるように)
-                    dict_str = str(obj)
-                    if dict_str and dict_str.strip():
-                        fields_list.append(dict_str)
-
-                    for k, v in obj.items():
-                        # キー名も検索対象に追加
-                        if isinstance(k, str):
-                            fields_list.append(k)
-                        # 値を再帰的に処理
-                        extract_searchable_text(v, f"{prefix}.{k}" if prefix else k, fields_list)
-                elif isinstance(obj, list):
-                    # リスト全体を文字列として追加(重要)
-                    list_str = str(obj)
-                    if list_str and list_str.strip():
-                        fields_list.append(list_str)
-
-                    # リストの各要素も個別に追加
-                    for i, item in enumerate(obj):
-                        # 各要素を文字列化して直接追加(プリミティブ値)
-                        item_str = str(item)
-                        if item_str and item_str.strip():
-                            fields_list.append(item_str)
-                        # 複雑な型は再帰的に処理
-                        if isinstance(item, (dict, list)):
-                            extract_searchable_text(item, f"{prefix}[{i}]", fields_list)
-                elif isinstance(obj, (str, int, float, bool)):
-                    # プリミティブ値は文字列に変換して追加
-                    obj_str = str(obj)
-                    if obj_str and obj_str.strip():  # 空でない場合のみ追加
-                        fields_list.append(obj_str)
-
-            for update_id in updated_nodes:
-                node_data = self.app_state["data_map"].get(update_id)
-                if not node_data or not isinstance(node_data, dict):
-                    continue
-
-                # 検索対象テキストの構築
-                id_key = self.app_state.get("id_key", "id")
-                label_key = self.app_state.get("label_key", "name")
-
-                # ノードの文字列表現を取得
-                node_id = str(update_id)
-                node_text = ""
-
-                if label_key in node_data:
-                    node_text = str(node_data.get(label_key, ""))
-
-                # 検索対象に追加するフィールド(キーと値の両方)
-                extra_fields = []
-                
-                # すべてのフィールドを抽出
-                for key, value in node_data.items():
-                    if key != children_key:  # children_key は別途処理するので除外
-                        if key == "tags" or isinstance(value, list):  # tagsやその他リストを特別扱い
-                            print(f"    特別処理: フィールド '{key}' はリスト型なので個別に処理します")
-                            if isinstance(value, list):
-                                # リスト全体を文字列として追加
-                                list_str = str(value)
-                                if list_str and list_str.strip():
-                                    extra_fields.append(list_str)
-                                    print(f"    抽出: '{key}'の全体「{list_str[:30]}...」を検索テキストに追加")
-                                
-                                # 各要素を個別に追加
-                                for item in value:
-                                    item_str = str(item)
-                                    if item_str and item_str.strip():  # 空文字を除外
-                                        extra_fields.append(item_str)
-                                        print(f"    抽出: '{key}'の要素「{item_str}」を検索テキストに追加")
-                        
-                        # 通常の再帰処理
-                        extract_searchable_text(value, key, extra_fields)
-                        extra_fields.append(key)
-                
-                # 追加の抽出テキストを加える
-                extra_fields.extend(additional_texts)
-                
-                # 重複を排除してリストを効率化
-                unique_extra_fields = list(set(extra_fields))
-                
-                # 空文字を除外
-                unique_extra_fields = [field for field in unique_extra_fields if field and field.strip()]
-                
-                # デバッグ出力を追加
-                print(f"  ノード「{node_id}」の検索テキスト生成:")
-                print(f"    - ラベル: {node_text}")
-                print(f"    - 検索フィールド: {unique_extra_fields[:20]}{'...' if len(unique_extra_fields) > 20 else ''}")
-                
-                # 検索対象の文字列をまとめる
-                search_text = f"{node_text} {node_id} {' '.join(unique_extra_fields)}"
-                print(f"    - 検索テキスト(一部): {search_text[:100]}...")
-                
-                # 新しいインデックス項目を作成
-                new_index_item = {
-                    "text": search_text.lower(),
-                    "path": f"node:{node_id}", # 単純なパス形式に変更
-                    "node": node_data,
-                    "id": node_id
-                }
-                
-                # インデックスに追加
-                self.search_index.append(new_index_item)
-                added_items.append(new_index_item)
-            
-            # デバッグ: 更新後の状態を確認
-            print(f"[OK] 検索インデックスを更新しました: 追加={len(added_items)}ノード, 合計={len(self.search_index)}ノード")
-            added_node_ids = [item["id"] for item in added_items]
-            all_node_ids = [item["id"] for item in self.search_index]
-            print(f"  追加されたID: {added_node_ids}")
-            print(f"  更新後の全ID: {all_node_ids[:10]}..." if len(all_node_ids) > 10 else f"  更新後の全ID: {all_node_ids}")
-            
-            # インデックスに実際に追加されたか確認
-            found_ids = []
-            for test_id in updated_nodes:
-                if any(item["id"] == test_id for item in self.search_index):
-                    found_ids.append(test_id)
-            print(f"  インデックスに存在するID: {found_ids}")
-            
-            # 現在の検索語があるか確認
-            old_term = getattr(self, 'search_term', '')
-            
-            # 現在の検索条件で検索を確実に再実行(検索結果を更新するため)
-            if old_term:
-                # 検索実行前の最終チェック
-                # 数件のサンプルを表示
-                for i, item in enumerate(self.search_index):
-                    if i < 3 or item["id"] in updated_nodes:
-                        print(f"  - ID: {item['id']}, テキスト: {item['text'][:50]}...")
-                
-                # 検索語が検索テキストに含まれているか直接チェック
-                check_term = old_term.lower()
-                found_in_texts = [
-                    item["id"] for item in self.search_index
-                    if check_term in item["text"]
-                ]
-                if found_in_texts:
-                    print(f"  検索語 '{old_term}' は以下のノードに存在します: {found_in_texts}")
-                else:
-                    print(f"  検索語 '{old_term}' は検索対象テキストに見つかりませんでした")
-                
-                # 特別処理: 特定のキーワードを直接チェック
-                if check_term in ['a', 'b', 'ccc']:
-                    print(f"  特別チェック: キーワード '{check_term}' を直接探索中...")
-                    for item in self.search_index:
-                        if item["id"] == node_id:
-                            if check_term in item["text"]:
-                                print(f"    [OK] キーワード '{check_term}' はノード {node_id} のテキストに存在します")
-                            else:
-                                print(f"    [ERROR] キーワード '{check_term}' はノード {node_id} のテキストに存在しません")
-                            # 周辺コンテキストを表示
-                            context = item["text"]
-                            try:
-                                index = context.find(check_term)
-                                if index >= 0:
-                                    start = max(0, index - 20)
-                                    end = min(len(context), index + len(check_term) + 20)
-                                    surrounding = context[start:end]
-                                    print(f"    周辺コンテキスト: ...{surrounding}...")
-                            except:
-                                pass
-                
-                # 検索を強制的に実行
-                self.perform_search()
-                
-                # 検索結果の表示を強制的に更新
-                if self.search_results:
-                    print(f"[OK] 検索結果が見つかりました: {len(self.search_results)}件")
-                    result_ids = [result["id"] for result in self.search_results]
-                    print(f"  - 検索結果のID: {result_ids}")
-                    
-                    # 検索結果のUIを確実に更新
-                    self.update_search_results_display()
-                    
-                    # 検索結果が存在し、かつ最初の検索結果を選択
-                    if len(self.search_results) > 0:
-                        self.select_search_result(0)
-                    
-                    # ページ全体の更新
-                    if self.page:
-                        print("[OK] ページ全体を更新します")
-                        self.page.update()
-                else:
-                    print(f"[WARNING] 検索語 '{old_term}' に一致する結果が見つかりませんでした")
-                    # 結果が見つからない場合でも、UIを更新
-                    self.update_search_results_display()
-                    if self.page:
-                        self.page.update()
-        else:
-            print(f"[WARNING] 指定されたノードID '{node_id}' が見つからないため、検索インデックスを更新できません")
-            # 代替策として全インデックスを再構築
-            self.search_index = []
-            self.build_search_index()
-            print(f"[OK] 代替として検索インデックスを完全に再構築しました({len(self.search_index)}ノード)")
-            
-            # 検索語があれば再検索を強制実行
-            if hasattr(self, 'search_term') and self.search_term:
-                self.perform_search()
-
+    def update_search_index(self) -> None:
+        """データの変更後に検索インデックスを作り直し、検索中なら結果も更新する"""
+        self.build_search_index()
+        if self.search_term:
+            # 編集中のノードから移動しないよう、選択は変えない
+            self.perform_search(select_first=False)
 
     def _setup_event_subscriptions(self):
         """イベント購読の設定"""
