@@ -127,13 +127,14 @@ class AppError(Exception):
         """
         message = str(exception)
         
-        # 例外の型に基づいてカテゴリを推測
-        if isinstance(exception, (FileNotFoundError, PermissionError, IOError)):
-            category = ErrorCategory.FILE_IO
-        elif isinstance(exception, (json.JSONDecodeError, TypeError, ValueError)):
-            category = ErrorCategory.DATA_PROCESSING
-        elif isinstance(exception, (ConnectionError, TimeoutError)):
-            category = ErrorCategory.NETWORK
+        # カテゴリの指定がなければ、例外の型に基づいて推測
+        if category == ErrorCategory.OTHER:
+            if isinstance(exception, (FileNotFoundError, PermissionError, IOError)):
+                category = ErrorCategory.FILE_IO
+            elif isinstance(exception, (json.JSONDecodeError, TypeError, ValueError)):
+                category = ErrorCategory.DATA_PROCESSING
+            elif isinstance(exception, (ConnectionError, TimeoutError)):
+                category = ErrorCategory.NETWORK
         
         return cls(
             message=message,
