@@ -608,15 +608,20 @@ def add_node(app, **values):
     click(app, "ノードを追加")
 
 
-def drag(app, node_id, before):
-    """移動ロックを外し、node_idの行をbeforeの行の前に落とす"""
-    set_checkbox(app, app.lock_checkbox, False)
+def drop(app, node_id, place):
+    """node_idの行を、placeで表す場所に落とす"""
     tree = list(walk(app.ui_controls["tree_view"].controls))
     dragged, = [c for c in tree if isinstance(c, ft.Draggable) and c.data == node_id]
-    target, = [c for c in tree if isinstance(c, ft.DragTarget) and c.data == {"target_type": "sibling", "before_id": before}]
+    target, = [c for c in tree if isinstance(c, ft.DragTarget) and c.data == place]
     position = {"x": 0, "y": 0}
     app.client.fire(target, "will_accept", {"accept": True, "src_id": dragged._i})
     app.client.fire(target, "accept", {"src_id": dragged._i, "l": position, "g": position})
+
+
+def drag(app, node_id, before):
+    """移動ロックを外し、node_idの行をbeforeの行の前に落とす"""
+    set_checkbox(app, app.lock_checkbox, False)
+    drop(app, node_id, {"target_type": "sibling", "before_id": before})
     set_checkbox(app, app.lock_checkbox, True)
 
 
@@ -1301,3 +1306,28 @@ def test_only_apply_button_tells_how_to_save_the_file(app, json_file, tmp_path, 
         save_as(app, tmp_path / "copy.json")
     assert any("ファイルへの保存は" in message for message in notifications(app)) is (action == "button")
     assert (json_file.read_text(encoding="utf-8") == before) is (action != "ctrl_s")
+
+
+@pytest.mark.parametrize("selected", ["a", "b"])
+@pytest.mark.parametrize("node_id, place", [
+    ("a", {"target_type": "parent", "parent_id": "b"}),
+    ("b", {"target_type": "parent", "parent_id": "b"}),
+    ("a", {"target_type": "sibling", "before_id": "b"}),
+])
+def test_rejected_drop_clears_highlight(app, json_file, selected, node_id, place):
+    """移動できない場所に落としたとき、落とす場所の強調が残らない"""
+    data = [{"id": "a", "name": "Alice", "children": ["b"]}, {"id": "b", "name": "Bob", "children": []}]
+    json_file.write_text(json.dumps(data), encoding="utf-8")
+    open_file(app, json_file)
+    select(app, selected)
+    set_checkbox(app, app.lock_checkbox, False)
+
+    def look():
+        tree = walk(app.ui_controls["tree_view"].controls)
+        return [(c.data, c.content.bgcolor, c.content.height) for c in tree if isinstance(c, ft.DragTarget)]
+
+    before = look()
+    drop(app, node_id, place)
+    assert notifications(app)[-1].startswith("[ERROR]")
+    assert app.app_state["raw_data"] == data
+    assert look() == before

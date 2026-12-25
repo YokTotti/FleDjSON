@@ -466,6 +466,9 @@ class UIManager(EventAwareManager):
         Args:
             e: ドロップイベント
         """
+        # 落としたときはon_leaveが呼ばれない。移動できずツリーが作り直されないこともあるので、先に強調を消す
+        self.on_drag_hover(e, False, is_node=e.control.data["target_type"] == "parent")
+
         # カスタムコールバックが設定されている場合はそれを使用
         if self._on_node_drop_callback:
             self._on_node_drop_callback(e)
