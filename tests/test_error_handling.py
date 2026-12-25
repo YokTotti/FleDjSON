@@ -7,19 +7,25 @@ ErrorHandlerとAppErrorの機能をテストします。
 import pytest
 import os
 import json
-import sys
 from unittest.mock import MagicMock, patch
 
-# テスト用のFletモックをインポート
-from . import conftest
-
 # テスト対象のモジュールをインポート
-from src.error_handling import (
+from error_handling import (
     ErrorHandler, AppError, ErrorSeverity, ErrorCategory, RecoveryAction
 )
+from event_hub import EventHub, EventPriority, EventType
 
 
-@pytest.mark.unit
+@pytest.fixture
+def sample_app_state():
+    return {}
+
+
+@pytest.fixture
+def ui_controls():
+    return {}
+
+
 class TestAppError:
     """AppErrorクラスの単体テスト"""
 
@@ -117,7 +123,6 @@ class TestAppError:
         assert app_error.original_exception == value_error
 
 
-@pytest.mark.unit
 class TestErrorHandler:
     """ErrorHandlerクラスの単体テスト"""
     
@@ -230,44 +235,27 @@ class TestErrorHandler:
         assert sum(handler.error_counts.values()) == 0
 
 
-@pytest.mark.integration
-@pytest.mark.error
 class TestErrorIntegration:
     """エラー処理の統合テスト"""
     
-    def test_app_event_integration(self, sample_app_state, ui_controls, mock_flet):
-        """アプリケーションイベントとの統合テスト"""
-        # EventHubのモック
-        mock_event_hub = MagicMock()
-        sample_app_state["event_hub"] = mock_event_hub
-        
-        handler = ErrorHandler(sample_app_state, ui_controls)
-        
-        # エラー処理と発行されるイベント
-        try:
-            with patch.object(handler, '_show_error_ui'):
-                handler.handle_error(
-                    AppError("ファイルエラー", category=ErrorCategory.FILE_IO),
-                    show_ui=True
-                )
-        except:
-            pass  # 例外を無視
-        
-        # イベント発行が呼ばれたか
-        mock_event_hub.publish.assert_called()
-        
-        # イベントの種類と内容をチェック
-        event_type = mock_event_hub.publish.call_args[0][0]
-        event_data = mock_event_hub.publish.call_args[0][1]
-        
-        assert event_type.name == "APP_ERROR"
-        assert isinstance(event_data, dict)
-        assert "message" in event_data
-        assert event_data["category"] == "FILE_IO"
-    
+    def test_app_event_integration(self, sample_app_state, ui_controls):
+        """エラーを処理すると、内容を付けたイベントが届く"""
+        events = []
+        sample_app_state["event_hub"] = EventHub()
+        sample_app_state["event_hub"].subscribe(EventType.APP_ERROR, events.append)
+
+        ErrorHandler(sample_app_state, ui_controls).handle_error(
+            AppError("ファイルエラー", category=ErrorCategory.FILE_IO)
+        )
+
+        event, = events
+        assert event.source == "error_handler"
+        assert event.priority == EventPriority.HIGH
+        assert (event.data["message"], event.data["category"]) == ("ファイルエラー", "FILE_IO")
+
     def test_with_error_handling_decorator(self, sample_app_state, ui_controls):
         """エラーハンドリングデコレータのテスト"""
-        from src.error_handling import with_error_handling
+        from error_handling import with_error_handling
         
         # ErrorHandlerを設定
         handler = ErrorHandler(sample_app_state, ui_controls)
@@ -302,12 +290,10 @@ class TestErrorIntegration:
         assert RecoveryAction.RETRY in handler.error_history[0].recovery_actions
 
 
-@pytest.mark.e2e
-@pytest.mark.error
 class TestFileOperationErrors:
     """ファイル操作エラーのエンドツーエンドテスト"""
     
-    def test_file_not_found(self, sample_app_state, ui_controls, temp_dir):
+    def test_file_not_found(self, sample_app_state, ui_controls, tmp_path):
         """存在しないファイルへのアクセスエラー"""
         # フィードバックマネージャーのモック
         mock_feedback_manager = MagicMock()
@@ -318,7 +304,7 @@ class TestFileOperationErrors:
         sample_app_state["error_handler"] = handler
         
         # 存在しないファイルパス
-        nonexistent_file = os.path.join(temp_dir, "nonexistent.json")
+        nonexistent_file = os.path.join(tmp_path, "nonexistent.json")
         
         # エラー処理
         app_error = AppError(
@@ -342,40 +328,18 @@ class TestFileOperationErrors:
         stats = handler.get_error_stats()
         assert stats["error_counts_by_category"]["FILE_IO"] == 1
     
-    def test_json_parse_error(self, sample_app_state, ui_controls, temp_dir):
+    def test_json_parse_error(self, sample_app_state, ui_controls):
         """JSONパースエラー"""
-        # フィードバックマネージャーのモック
         mock_feedback_manager = MagicMock()
         sample_app_state["feedback_manager"] = mock_feedback_manager
-        
-        # ErrorHandlerの設定
         handler = ErrorHandler(sample_app_state, ui_controls)
-        sample_app_state["error_handler"] = handler
-        
-        # 不正なJSONファイルを作成
-        invalid_json_file = os.path.join(temp_dir, "invalid.json")
-        with open(invalid_json_file, 'w') as f:
-            f.write('{"unclosed: "string"}')  # 不正なJSON
-        
-        # エラー処理
-        try:
-            with open(invalid_json_file, 'r') as f:
-                json.load(f)
-        except json.JSONDecodeError as e:
-            app_error = AppError.from_exception(
-                e,
-                category=ErrorCategory.DATA_PROCESSING,
-                context={"file_path": invalid_json_file}
-            )
-            
-            # エラーを処理
-            operation_id = "file_load"
-            handler.handle_error(app_error, operation_id)
-            
-            # フィードバックが呼ばれたか
-            mock_feedback_manager.error_operation.assert_called_once()
-            assert "JSONDecode" in mock_feedback_manager.error_operation.call_args[0][1] or "解析" in mock_feedback_manager.error_operation.call_args[0][1]
-            
-            # エラー統計にカウントされたか
-            stats = handler.get_error_stats()
-            assert stats["error_counts_by_category"]["DATA_PROCESSING"] == 1
+
+        with pytest.raises(json.JSONDecodeError) as caught:
+            json.loads('{"unclosed: "string"}')
+        handler.handle_error(caught.value, "file_load")
+
+        # 壊れている位置が利用者に伝わる
+        operation_id, message = mock_feedback_manager.error_operation.call_args.args
+        assert operation_id == "file_load"
+        assert "line 1 column 14" in message
+        assert handler.get_error_stats()["error_counts_by_category"]["DATA_PROCESSING"] == 1

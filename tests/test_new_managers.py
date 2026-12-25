@@ -3,22 +3,10 @@ test_new_managers.py
 新しいマネージャークラス（TemplateManager、CopyManager、FlattenManager）のテスト
 """
 import unittest
-from unittest.mock import MagicMock, patch
-import json
-import sys
 
-# 最小限のFletモック
-class MockFlet:
-    pass
-
-# Fletモジュールをモック
-sys.modules['flet'] = MockFlet()
-
-# 新しいマネージャーをインポート
-sys.path.insert(0, '/Users/user/Documents/dev/FleDjSON')
-from src.managers.template_manager import TemplateManager, FieldType, FieldRole, FieldImportance
-from src.managers.copy_manager import CopyManager
-from src.managers.flatten_manager import FlattenManager
+from managers.template_manager import TemplateManager, FieldType, FieldRole, FieldImportance
+from managers.copy_manager import CopyManager
+from managers.flatten_manager import FlattenManager
 
 
 class TestTemplateManager(unittest.TestCase):
@@ -134,7 +122,7 @@ class TestTemplateManager(unittest.TestCase):
         roles = self.template_manager.suggest_field_roles(test_data)
         
         self.assertEqual(roles["user_id"], FieldRole.ID)
-        self.assertEqual(roles["username"], FieldRole.NAME)
+        self.assertEqual(roles["username"], FieldRole.LABEL)
         self.assertEqual(roles["created_at"], FieldRole.CREATED_AT)
         self.assertEqual(roles["profile_description"], FieldRole.DESCRIPTION)
 

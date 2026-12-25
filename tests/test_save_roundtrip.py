@@ -2,18 +2,26 @@
 開いて保存したときにJSONの内容が保たれること、編集・追加・削除・移動した箇所だけが
 変わること、すべてのデータがツリーに表示されることを確認するテスト。
 
-ツリーやフォームの描画も保存結果に影響するため、モックではなく実際のFletを使い、
-アプリと同じマネージャーの組み合わせで動かす。
+ツリーやフォームの描画も保存結果に影響するため、アプリと同じマネージャーの組み合わせで動かす。
 """
-import importlib
 import json
-import sys
 import threading
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from managers.analysis_manager import AnalysisManager
+from managers.data_manager import DataManager
+from managers.drag_drop_manager import DragDropManager
+from managers.form_manager import FormManager
+from managers.search_manager import SearchManager
+from managers.ui_manager import UIManager
+
+MANAGERS = {
+    "analysis_manager": AnalysisManager, "data_manager": DataManager, "ui_manager": UIManager,
+    "form_manager": FormManager, "search_manager": SearchManager, "drag_drop_manager": DragDropManager,
+}
 EXAMPLES = sorted((Path(__file__).parent.parent / "docs" / "examples").glob("*.json"))
 
 NESTED = {
@@ -45,43 +53,17 @@ def walk(controls):
             yield from walk([content])
 
 
-@pytest.fixture(scope="module")
-def managers():
-    """他のテストが差し替えたFletのモックを外して、マネージャーを読み込む"""
-    def is_reloaded(name):
-        return name.split(".")[0] in ("flet", "flet_desktop") or name.startswith("src.managers")
-
-    with patch.dict(sys.modules):
-        for name in [name for name in sys.modules if is_reloaded(name)]:
-            del sys.modules[name]
-        flet = importlib.import_module("flet")
-        classes = {
-            f"{name}_manager": getattr(importlib.import_module(f"src.managers.{name}_manager"), class_name)
-            for name, class_name in [
-                ("analysis", "AnalysisManager"),
-                ("data", "DataManager"),
-                ("ui", "UIManager"),
-                ("form", "FormManager"),
-                ("search", "SearchManager"),
-                ("drag_drop", "DragDropManager"),
-            ]
-        }
-        # 画面に表示していない部品のupdate()は例外になるため、何もしないようにする
-        with patch.object(flet.Control, "update", lambda self: None):
-            yield classes
-
-
 class Editor:
     """画面操作に相当する処理をまとめて呼び出す"""
 
-    def __init__(self, managers, folder):
+    def __init__(self, folder):
         self.folder = folder
         self.state = {
             "raw_data": None, "data_map": {}, "children_map": {}, "root_ids": [], "selected_node_id": None,
             "edit_buffer": {}, "is_dirty": False, "tree_drag_locked": False, "file_path": None,
         }
         self.controls = {"tree_view": MagicMock(controls=[]), "detail_form_column": MagicMock(controls=[])}
-        for name, manager_class in managers.items():
+        for name, manager_class in MANAGERS.items():
             self.state[name] = manager_class(self.state, self.controls, MagicMock())
 
     def open(self, data):
@@ -145,8 +127,8 @@ class Editor:
 
 
 @pytest.fixture
-def editor(managers, tmp_path):
-    return Editor(managers, tmp_path)
+def editor(tmp_path):
+    return Editor(tmp_path)
 
 
 class TestUnedited:

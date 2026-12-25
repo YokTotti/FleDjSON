@@ -8,47 +8,11 @@ import os
 import tempfile
 import shutil
 from typing import Dict, Any
+from unittest.mock import MagicMock
 
-# ここでは仮想的なFlet実装をモックしておく
-class MockFlet:
-    class Page:
-        def __init__(self):
-            self.controls = []
-            self.snack_bar = None
-            self.title = ""
-            
-        def update(self):
-            pass
-            
-    class Colors:
-        ERROR = "#FF0000"
-        GREEN_700 = "#00FF00"
-        GREEN_ACCENT_700 = "#00FF00"
-        
-    class SnackBar:
-        def __init__(self, content=None, bgcolor=None, open=False, action=None, duration=None):
-            self.content = content
-            self.bgcolor = bgcolor
-            self.open = open
-            self.action = action
-            self.duration = duration
-            
-    class Text:
-        def __init__(self, value):
-            self.value = value
-            
-    class FilePickerResultEvent:
-        def __init__(self, files=None, path=None):
-            self.files = files or []
-            self.path = path
-
-# mockモジュールとして設定
-import sys
-sys.modules['flet'] = MockFlet
 import flet as ft
 
-# データマネージャーのインポート
-from src.managers.data_manager import DataManager
+from managers.data_manager import DataManager
 
 
 class TestDataManager(unittest.TestCase):
@@ -93,7 +57,7 @@ class TestDataManager(unittest.TestCase):
         
         # モックの状態と制御
         self.app_state: Dict[str, Any] = {
-            "page": ft.Page(),
+            "page": MagicMock(),
             "raw_data": [],
             "data_map": {},
             "children_map": {},
@@ -104,7 +68,7 @@ class TestDataManager(unittest.TestCase):
             "add_mode": False
         }
         self.ui_controls = {
-            "status_bar": MockFlet.SnackBar(content=MockFlet.Text(""))
+            "status_bar": ft.SnackBar(content=ft.Text(""))
         }
         
         # 解析結果のモック
