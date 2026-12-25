@@ -930,8 +930,13 @@ class FormManager(EventAwareManager):
     
     # ----- フォーム新規追加モード関連メソッド -----
     
-    def update_add_form(self):
-        """新規追加フォームを表示する"""
+    def update_add_form(self, keep_buffer: bool = False):
+        """
+        新規追加フォームを表示する
+
+        Args:
+            keep_buffer: Trueなら、edit_bufferが空でも項目を作り直さない（項目をすべて削除したとき）
+        """
         print("[UPDATE] Updating add form...")
         
         # ui_controlsからdetail_form_columnを取得
@@ -962,7 +967,7 @@ class FormManager(EventAwareManager):
 
             # 重要な修正: edit_bufferが空の場合のみ初期化する
             # 既に値が入力されている場合は既存のedit_bufferを使用
-            if not self.app_state.get("edit_buffer"):
+            if not keep_buffer and not self.app_state.get("edit_buffer"):
                 print("  Initializing new edit_buffer with template values")
                 sample_obj = None
 
@@ -2793,7 +2798,7 @@ class FormManager(EventAwareManager):
                             pass
 
                 # フォームを更新
-                self.update_add_form()
+                self.update_add_form(keep_buffer=True)
 
                 # 完了通知
                 NotificationSystem(page).show_info(t("notification.item_deleted").format(index=index))
@@ -3145,7 +3150,8 @@ class FormManager(EventAwareManager):
         def close_dialog(dialog_result):
             e.page.close(dialog)
 
-            if dialog_result:
+            # 確認している間に、別のファイルを開くなどして追加モードが終わっていることがある
+            if dialog_result and self.app_state.get("add_mode"):
                 self.delete_field(e, key_path, key)
 
         dialog = ft.AlertDialog(
@@ -3170,16 +3176,19 @@ class FormManager(EventAwareManager):
             key: 削除するフィールドのキー名
         """
         try:
-            # キーパスを分解
-            keys = key_path.split('.')
-
             # edit_bufferからフィールドを削除
-            for buffer_key in list(self.app_state["edit_buffer"].keys()):
+            edit_buffer = self.app_state["edit_buffer"]
+            for buffer_key in list(edit_buffer.keys()):
                 if buffer_key == key_path or buffer_key.startswith(f"{key_path}.") or buffer_key.startswith(f"{key_path}["):
-                    del self.app_state["edit_buffer"][buffer_key]
+                    del edit_buffer[buffer_key]
+
+            # 中の項目がなくなった親は、空のまま残す（リストの項目を削除できるようにするため）
+            parent = key_path[:-(len(key) + 1)]
+            if parent and not any(k.startswith((f"{parent}.", f"{parent}[")) for k in edit_buffer):
+                edit_buffer[parent] = {}
 
             # 追加モードのフォームを更新
-            self.update_add_form()
+            self.update_add_form(keep_buffer=True)
 
             # フィールド削除通知
             NotificationSystem(e.page).show_info(t("notification.field_deleted").format(field=key))

@@ -18,6 +18,7 @@ from typing import Optional, Dict, List, Any, Union, Tuple, Callable
 import os
 import json
 import sys
+import threading
 import time
 from collections import defaultdict
 from enum import Enum
@@ -87,6 +88,10 @@ class FleDjSONApp:
         # ファイルピッカーの初期化
         self.file_picker = None
         self.save_file_picker = None
+
+        # 画面の操作は別々のスレッドで処理されるため、ファイルを開く処理と保存は1つずつ行う
+        self._file_lock = threading.Lock()
+        self._opening_file = False
 
         # ページの基本設定
         self.setup_page()
@@ -575,23 +580,34 @@ class FleDjSONApp:
         # オーバーレイにローディングインジケータを追加
         self.page.overlay.append(loading_indicator)
         
+        # 通知が読み込み中の表示に隠れないように、最後に追加する
+        self.app_state["notification_system"].prepare()
+        
         # 注: 実際のUI構築はrun()メソッドで行う
 
-    @with_error_handling(
-        category=ErrorCategory.FILE_IO, 
-        recovery_actions=[RecoveryAction.RETRY, RecoveryAction.CANCEL]
-    )
     def on_file_selected(self, e: FilePickerResultEvent):
         """ファイル選択ダイアログの結果処理"""
         if not e.files or len(e.files) == 0:
             return
 
+        with self._file_lock:
+            self._opening_file = True
+            try:
+                self._open_file(e.files[0].path)
+            finally:
+                self._opening_file = False
+
+    @with_error_handling(
+        category=ErrorCategory.FILE_IO, 
+        recovery_actions=[RecoveryAction.RETRY, RecoveryAction.CANCEL]
+    )
+    def _open_file(self, file_path: str):
+        """ファイルを読み込み、画面に表示する"""
         # FeedbackManagerを取得
         feedback_manager = self.managers.get("feedback_manager")
         # ErrorHandlerを取得
         error_handler = self.managers.get("error_handler")
         
-        file_path = e.files[0].path
         file_name = os.path.basename(file_path)
         
         # 操作を登録して開始
@@ -702,21 +718,41 @@ class FleDjSONApp:
         if len(self.app_state["recently_opened_files"]) > max_files:
             self.app_state["recently_opened_files"] = self.app_state["recently_opened_files"][:max_files]
 
+    def _save_if_still_open(self, source: Optional[str], save: Callable[[str], Any], file_path: str) -> bool:
+        """
+        sourceのファイルを開いている間だけ保存する。別のファイルを開いた後に保存すると、その中身を書き込んでしまうため
+
+        Args:
+            source: 保存の操作をしたときに開いていたファイルのパス
+            save: 保存する処理
+            file_path: 保存先のファイルパス
+
+        Returns:
+            bool: 保存が成功したかどうか
+        """
+        if not self._opening_file:
+            with self._file_lock:
+                if self.app_state.get("current_file") == source:
+                    return save(file_path)
+        NotificationSystem(self.page).show_warning(t("notification.file_save_skipped"))
+        return False
+
+    def on_save_file_result(self, e: FilePickerResultEvent):
+        """ファイル保存ダイアログの結果処理"""
+        if e.path:
+            self._save_if_still_open(self.app_state.get("current_file"), self._save_as, e.path)
+
     @with_error_handling(
         category=ErrorCategory.FILE_IO, 
         recovery_actions=[RecoveryAction.RETRY, RecoveryAction.ALTERNATIVE, RecoveryAction.CANCEL]
     )
-    def on_save_file_result(self, e: FilePickerResultEvent):
-        """ファイル保存ダイアログの結果処理"""
-        if not e.path:
-            return
-
+    def _save_as(self, file_path: str):
+        """名前を付けて保存する"""
         # FeedbackManagerを取得
         feedback_manager = self.managers.get("feedback_manager")
         # ErrorHandlerを取得
         error_handler = self.managers.get("error_handler")
         
-        file_path = e.path
         file_name = os.path.basename(file_path)
         
         # 操作を登録して開始
@@ -935,11 +971,14 @@ class FleDjSONApp:
 
     def trigger_save_as_dialog(self):
         """名前を付けて保存ダイアログを表示"""
-        if self.app_state.get("raw_data") is None:
+        with self._file_lock:  # ファイルを開いている途中なら、終わるのを待ってその名前を提案する
+            raw_data = self.app_state.get("raw_data")
+            current_file = self.app_state.get("current_file")
+        if raw_data is None:
             NotificationSystem(self.page).show_warning(t("error.no_data_to_save"))
             return
 
-        suggested_filename = os.path.basename(self.app_state.get("current_file", "")) or "data.json"
+        suggested_filename = os.path.basename(current_file or "") or "data.json"
         self.save_file_picker.save_file(
             dialog_title=t("dialog.save_as_title"),
             file_name=suggested_filename,
@@ -1573,14 +1612,18 @@ class FleDjSONApp:
             # 通知は削除：ビジュアル変更で明確なため不要
     
     def save_file_directly(self, file_path: str) -> bool:
-        """ファイルを直接保存する
+        """開いているファイルを上書き保存する
         
         Args:
-            file_path: 保存先のファイルパス
+            file_path: 保存の操作をしたときに開いていたファイルのパス
             
         Returns:
             bool: 保存が成功したかどうか
         """
+        return self._save_if_still_open(file_path, self._overwrite_file, file_path)
+    
+    def _overwrite_file(self, file_path: str) -> bool:
+        """編集中の内容を適用してから、ファイルを上書きする"""
         data_manager = self.managers.get("data_manager")
         if not data_manager:
             return False

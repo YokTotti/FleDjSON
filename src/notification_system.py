@@ -2,8 +2,8 @@
 """
 FleDjSONの通知システム
 
-画面への通知はすべてここを通す。Flet 0.28では、page.snack_barやpage.dialogに代入しても
-画面に渡されず、何も表示されない。
+画面への通知は、FeedbackManagerのトーストを除いてここを通す。Flet 0.28では、page.snack_barや
+page.dialogに代入しても画面に渡されず、何も表示されない。
 """
 
 import flet as ft
@@ -18,12 +18,28 @@ logger = get_logger(__name__)
 # overlayの中から、通知を並べる場所を見つけるための目印
 NOTIFICATION_AREA = "fledjson_notifications"
 
+# 通知は複数のスレッドから出され、消される。一覧の変更が重なって、通知が消えたり戻ったりするのを防ぐ
+_lock = threading.Lock()
+
 
 class NotificationSystem:
     """画面の左上に、数秒で消える通知を表示する"""
     
     def __init__(self, page: Optional[ft.Page]):
         self.page = page
+    
+    def prepare(self) -> ft.Column:
+        """
+        通知を並べる場所を返す。なければ画面に追加する
+        
+        画面を表示した後に追加すると、別スレッドの画面更新と重なったときに以後の更新がすべて失敗する。
+        そのため、アプリの起動時に一度呼んでおく。
+        """
+        area = next((c for c in self.page.overlay if c.data == NOTIFICATION_AREA), None)
+        if area is None:
+            area = ft.Column(data=NOTIFICATION_AREA, spacing=0, tight=True)
+            self.page.overlay.append(area)
+        return area
     
     def show_save_success(self, filename: str = None):
         """保存成功通知"""
@@ -82,21 +98,18 @@ class NotificationSystem:
             logger.warning(f"画面がないため通知を表示できません: {message}")
             return
         
+        notification = self._build_notification(message, bgcolor, keep)
         try:
-            area = next((c for c in self.page.overlay if c.data == NOTIFICATION_AREA), None)
-            if area is None:
-                area = ft.Column(data=NOTIFICATION_AREA, spacing=0, tight=True)
-                self.page.overlay.append(area)
-            
-            notification = self._build_notification(message, bgcolor, keep)
-            # 成功などの通知は最新の1件だけにする。エラーと警告は、直後の成功通知で見えなくならないように残す
-            area.controls = [c for c in area.controls if c.data["keep"] and c.data["message"] != message]
-            area.controls.append(notification)
+            with _lock:
+                area = self.prepare()
+                # 成功などの通知は最新の1件だけにする。エラーと警告は、直後の成功通知で見えなくならないように残す
+                kept = [c for c in area.controls if c.data["keep"] and c.data["message"] != message]
+                # 画面更新の途中かもしれないので、表示中のリストは変更せず、新しいリストに替える
+                area.controls = [*kept, notification]
             self.page.update()
         except Exception as ex:
-            # 通知を出せなくても、保存などの処理は続ける
+            # 通知を出せなくても、保存などの処理は続ける。後の画面更新で表示されることがあるため、消す予約はする
             logger.error(f"通知を表示できませんでした: {message} ({ex})")
-            return
         
         def auto_remove():
             time.sleep(duration)
@@ -135,10 +148,12 @@ class NotificationSystem:
     def _remove_notification(self, notification: ft.Container):
         """通知を削除"""
         try:
-            area = next((c for c in self.page.overlay if c.data == NOTIFICATION_AREA), None)
-            if area and notification in area.controls:
-                area.controls.remove(notification)
-                self.page.update()
+            with _lock:
+                area = self.prepare()
+                if notification not in area.controls:
+                    return
+                area.controls = [c for c in area.controls if c is not notification]
+            self.page.update()
         except Exception as ex:
             # 表示中にアプリを閉じた場合など
             logger.debug(f"通知を削除できませんでした: {ex}")

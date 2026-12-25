@@ -198,6 +198,7 @@ class TranslationSystem:
             "notification.file_save_error": {"ja": "ファイルの保存中にエラーが発生しました", "en": "An error occurred while saving the file"},
             "notification.file_saved": {"ja": "ファイルを保存しました: {filename}", "en": "File saved: {filename}"},
             "notification.file_save_failed": {"ja": "ファイルの保存に失敗しました: {error}", "en": "Failed to save file: {error}"},
+            "notification.file_save_skipped": {"ja": "別のファイルを開く操作をしたため、保存しませんでした", "en": "Not saved because another file was selected to open"},
             "notification.file_loaded": {"ja": "ファイル '{filename}' を読み込みました", "en": "File '{filename}' loaded"},
             "notification.no_data_to_add": {"ja": "追加するデータがありません", "en": "No data to add"},
             "notification.id_field_required": {"ja": "IDフィールド '{field}' に有効な値を設定してください", "en": "Please set a valid value for ID field '{field}'"},
@@ -283,7 +284,6 @@ class TranslationSystem:
             "loading.processing_data": {"ja": "データを処理しています...", "en": "Processing data..."},
             "loading.validating_data": {"ja": "データを検証しています...", "en": "Validating data..."},
             "loading.writing_data": {"ja": "データを書き込んでいます...", "en": "Writing data..."},
-            "loading.analyzing": {"ja": "解析中... ファイルサイズ: {size} MB, 推定アイテム数: {items}", "en": "Analyzing... File size: {size} MB, Estimated items: {items}"},
             
             # 基本UI要素
             "tree.no_data": {"ja": "ツリービューがここに表示されます...", "en": "Tree view will appear here..."},
