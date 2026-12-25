@@ -279,11 +279,18 @@ class DragDropManager:
             NotificationSystem(e.page).show_error(t("error.cannot_drop_descendant"))
             return
 
-        # 元の位置情報を取得
-        original_parent_id, original_index = self.find_node_parent_and_index(dragged_node_id)
-        if original_index is None:
+        if self.find_node_parent_and_index(dragged_node_id)[1] is None:
             print(f"[ERROR] Could not find original position for node {dragged_node_id}.")
             return
+
+        # 入力中の変更はキーパスで記録されているため、並びが変わる前に元の場所へ確定する
+        new_ids = self._apply_pending_edit([dragged_node_id, target_id], e.page)
+        if new_ids is None:
+            return
+        dragged_node_id, target_id = new_ids
+
+        # 元の位置情報を取得
+        original_parent_id, original_index = self.find_node_parent_and_index(dragged_node_id)
 
         # 入れ子のJSONでは、元データの中で直接移動する
         nested_view = self.data_manager is not None and self.data_manager.is_nested_view()
@@ -294,13 +301,11 @@ class DragDropManager:
             movable = target_id is None or self.find_node_parent_and_index(target_id)[1] is not None
         if not movable:
             print(f"[ERROR] Cannot move node {dragged_node_id} to {target_info}.")
-            self.on_drag_hover(e, False, is_node=(target_type == "parent"))
+            self._refresh_after_drop(e)
             NotificationSystem(e.page).show_error(t("error.cannot_move_here"))
             return
         if nested_view:
-            if self.ui_manager:
-                self.ui_manager.update_tree_view()
-            self.on_drag_hover(e, False, is_node=(target_type == "parent"))
+            self._refresh_after_drop(e)
             return
 
         # 元の親から削除
@@ -470,14 +475,47 @@ class DragDropManager:
                 if original_updated > 0:
                     print(f"[OK] 元親の自動連番実行: {original_updated}個のIDを更新しました")
 
-        # ツリービューを更新
-        if self.ui_manager and hasattr(self.ui_manager, "update_tree_view"):
-            self.ui_manager.update_tree_view()
-        else:
-            print("[WARNING] UIマネージャーが利用できないため、ツリービュー更新をスキップします")
+        self._refresh_after_drop(e)
 
-        # ドラッグホバー状態をリセット
-        self.on_drag_hover(e, False, is_node=(target_info.get("target_type") == "parent"))
+    def _apply_pending_edit(self, node_ids: List[Optional[str]], page: ft.Page) -> Optional[List[Optional[str]]]:
+        """
+        詳細フォームで入力中の変更をデータに確定する
+
+        Args:
+            node_ids: 移動に関わるノードのID
+            page: 通知を表示するページ
+
+        Returns:
+            確定後のノードID。確定できない場合は理由を通知してNone
+        """
+        form_manager = self.app_state.get("form_manager")
+        if not form_manager or not self.app_state.get("selected_node_id") or not self.app_state.get("edit_buffer"):
+            return node_ids
+
+        nodes = [self.app_state["data_map"].get(node_id) for node_id in node_ids]
+        applied, errors = form_manager.apply_edit_buffer_to_data()
+        if not applied:
+            NotificationSystem(page).show_error(" ".join(errors.values()))
+            return None
+
+        # IDを変更していた場合は、変更後のIDで移動する
+        new_ids = {id(node): node_id for node_id, node in self.app_state["data_map"].items()}
+        return [new_ids.get(id(node), node_id) for node_id, node in zip(node_ids, nodes)]
+
+    def _refresh_after_drop(self, e: ft.ControlEvent) -> None:
+        """ツリー・検索結果・開いているフォームを、移動後の並びとIDに合わせる"""
+        if self.ui_manager:
+            self.ui_manager.update_tree_view()
+
+        search_manager = self.app_state.get("search_manager")
+        if search_manager:
+            search_manager.update_search_index()
+
+        form_manager = self.app_state.get("form_manager")
+        if form_manager and self.app_state.get("selected_node_id"):
+            form_manager.update_detail_form(self.app_state["selected_node_id"])
+
+        self.on_drag_hover(e, False, is_node=(e.control.data.get("target_type") == "parent"))
     
     def remove_node_from_parent(self, node_id: str) -> bool:
         """

@@ -13,6 +13,7 @@ import pytest
 from app import FleDjSONApp
 from feedback import OperationStatus
 from notification_system import NOTIFICATION_AREA
+from tests.test_save_roundtrip import walk
 
 RECORDS = [
     {"id": "a", "name": "Alice", "children": ["b"]},
@@ -414,3 +415,373 @@ def test_last_opened_file_stays_open(app, json_file, other_file, monkeypatch):
     assert app.app_state["current_file"] == str(other_file)
     assert app.app_state["raw_data"] == read(other_file)
     assert app.ui_controls["loading_indicator"].visible is False
+
+
+NUMBERED = [{"id": f"item_{number}", "name": name} for number, name in enumerate(["Alice", "Bob", "Carol"], start=1)]
+NESTED = {"title": "t", "rows": [{"name": "Alice"}, {"name": "Bob"}, {"name": "Carol"}]}
+
+
+def select(app, node_id):
+    app.managers["ui_state_manager"].select_node(node_id)
+
+
+def fields(app):
+    """フォームに出ている入力欄をキーパスごとに返す"""
+    controls = walk(app.ui_controls["detail_form_column"].controls)
+    return {field.data["path"]: field for field in controls if isinstance(field, ft.TextField) and field.data}
+
+
+def type_text(app, path, text):
+    field = fields(app)[path]
+    field.value = text
+    field.on_change(SimpleNamespace(control=field))
+
+
+def click(app, label):
+    """フォームに出ているボタンを押す"""
+    buttons = walk(app.ui_controls["detail_form_column"].controls)
+    button = next(button for button in buttons if getattr(button, "text", None) == label)
+    assert not button.disabled
+    button.on_click(SimpleNamespace(page=app.page, control=button))
+
+
+def delete_selected(app):
+    app.managers["form_manager"].show_delete_confirmation(None)
+    click(app, "削除")
+
+
+def add_node(app, **values):
+    app.on_add_data_button_click(None)
+    for path, text in values.items():
+        type_text(app, path, text)
+    click(app, "ノードを追加")
+
+
+def drag(app, node_id, before):
+    app.app_state["tree_drag_locked"] = False
+    app.page.get_control.return_value = SimpleNamespace(data=node_id)
+    app.managers["drag_drop_manager"].on_node_drop(SimpleNamespace(
+        src_id="dragged", page=app.page,
+        control=ft.DragTarget(content=ft.Container(), data={"target_type": "sibling", "before_id": before}),
+    ))
+    app.app_state["tree_drag_locked"] = True
+
+
+def search(app, text):
+    app.managers["search_manager"].on_search_change(SimpleNamespace(control=SimpleNamespace(value=text)))
+
+
+def save_buttons(app):
+    """詳細フォームの「変更を保存」と「キャンセル」を押せるかどうか"""
+    return [not app.ui_controls[f"detail_{name}_button"].disabled for name in ("save", "cancel")]
+
+
+@pytest.mark.parametrize("searched", [False, True])
+def test_edit_after_adding_node(app, json_file, searched):
+    open_file(app, json_file)
+    if searched:
+        search(app, "a")
+    add_node(app, id="c", name="Carol")
+    assert app.app_state["selected_node_id"] == "c"
+    assert save_buttons(app) == [False, False]
+    assert app.managers["search_manager"].result_counter.value == ("2/2" if searched else "0件")
+
+    added = {"id": "c", "children": []}
+    for name in ("Caroline", "Carolina"):
+        type_text(app, "name", name)
+        assert save_buttons(app) == [True, True]
+        press_save(app)
+        assert read(json_file) == [*RECORDS, {**added, "name": name}]
+        assert save_buttons(app) == [False, False]
+
+    delete_selected(app)
+    app.save_file_directly(str(json_file))
+    assert read(json_file) == RECORDS
+    assert not any(notification.startswith("[ERROR]") for notification in notifications(app))
+
+
+def test_edit_after_changing_id(app, json_file):
+    renamed = [{**RECORDS[0], "children": ["c"]}, {**RECORDS[1], "id": "c"}]
+    open_file(app, json_file)
+    select(app, "b")
+    type_text(app, "id", "c")
+    press_save(app)
+    assert read(json_file) == renamed
+
+    type_text(app, "name", "Bobby")
+    app.managers["form_manager"].cancel_changes(SimpleNamespace(page=app.page))
+    assert fields(app)["name"].value == "Bob"
+    assert save_buttons(app) == [False, False]
+
+    type_text(app, "name", "Bobby")
+    press_save(app)
+    assert read(json_file) == [renamed[0], {**renamed[1], "name": "Bobby"}]
+
+    delete_selected(app)
+    app.save_file_directly(str(json_file))
+    assert read(json_file) == [{**RECORDS[0], "children": []}]
+    assert not any(notification.startswith("[ERROR]") for notification in notifications(app))
+
+
+@pytest.mark.parametrize("typed_before_drag", [False, True])
+def test_edit_after_renumbering(app, json_file, typed_before_drag):
+    json_file.write_text(json.dumps(NUMBERED), encoding="utf-8")
+    open_file(app, json_file)
+    select(app, "item_3")
+    if typed_before_drag:
+        type_text(app, "name", "途中")
+    drag(app, "item_3", before="item_1")
+    type_text(app, "name", "Caroline")
+    press_save(app)
+
+    names = ["Caroline", "Alice", "Bob"]
+    assert read(json_file) == [{**record, "name": name} for record, name in zip(NUMBERED, names)]
+
+
+def test_delete_after_renumbering(app, json_file):
+    json_file.write_text(json.dumps(NUMBERED), encoding="utf-8")
+    open_file(app, json_file)
+    select(app, "item_3")
+    drag(app, "item_3", before="item_1")
+    delete_selected(app)
+    app.save_file_directly(str(json_file))
+
+    assert [record["name"] for record in read(json_file)] == ["Alice", "Bob"]
+    assert app.app_state["selected_node_id"] is None
+    assert fields(app) == {}
+
+
+def test_edit_after_moving_nested_data(app, json_file):
+    json_file.write_text(json.dumps(NESTED), encoding="utf-8")
+    open_file(app, json_file)
+    select(app, "root.rows[2]")
+    drag(app, "root.rows[2]", before="root.rows[0]")
+    type_text(app, "name", "Caroline")
+    press_save(app)
+    assert read(json_file) == {"title": "t", "rows": [{"name": "Caroline"}, {"name": "Alice"}, {"name": "Bob"}]}
+
+
+def test_edit_part_of_record_after_renumbering(app, json_file):
+    """レコードの内側の要素を開いたまま、レコードを並べ替える"""
+    records = [{"id": str(number), "profile": {"name": name, "contact": {"email": name}}} for number, name in ((1, "Alice"), (2, "Bob"))]
+    json_file.write_text(json.dumps(records), encoding="utf-8")
+    open_file(app, json_file)
+    select(app, "2.profile")
+    drag(app, "2", before="1")
+    assert app.app_state["selected_node_id"] == "1.profile"
+    assert fields(app)["name"].value == "Bob"
+
+    type_text(app, "name", "Bobby")
+    press_save(app)
+    assert [record["profile"]["name"] for record in read(json_file)] == ["Bobby", "Alice"]
+
+
+def test_selected_part_of_nested_data_after_moving(app, json_file):
+    rows = [{"k": 1, "matrix": [["Alice"], ["x"]]}, {"k": 2, "matrix": [["Bob"], ["y"]]}]
+    json_file.write_text(json.dumps({"rows": rows}), encoding="utf-8")
+    open_file(app, json_file)
+    select(app, "root.rows[1].matrix")
+    drag(app, "root.rows[1]", before="root.rows[0]")
+    assert app.app_state["selected_node_id"] == "root.rows[0].matrix"
+    assert app.app_state["data_map"]["root.rows[0].matrix"] == [["Bob"], ["y"]]
+
+
+def test_renumbering_does_not_mix_up_similar_ids(app, json_file):
+    """内側の要素のIDと同じ形のIDを持つレコードがあっても、取り違えない"""
+    profile = {"name": "p", "contact": {"email": "e"}}
+    records = [{"id": "1", "profile": profile}, {"id": "2", "profile": profile}, {"id": "2.profile", "profile": None}]
+    json_file.write_text(json.dumps(records), encoding="utf-8")
+    open_file(app, json_file)
+    select(app, "2.profile")
+    drag(app, "2", before="1")
+    assert app.app_state["selected_node_id"] == "2.profile"
+    data_map = app.app_state["data_map"]
+    assert all(data_map[record["id"]] is record for record in app.app_state["raw_data"])
+
+
+@pytest.mark.parametrize("typed_before_drag", [False, True])
+def test_edit_parent_form_after_moving_its_children(app, json_file, typed_before_drag):
+    """親のフォームに並ぶ子の欄が、移動後の並びに合うこと"""
+    children = [{"id": "x", "name": "Alice"}, {"id": "y", "name": "Bob"}, {"id": "z", "name": "Carol"}]
+    json_file.write_text(json.dumps([{"id": "p", "name": "P", "children": children}]), encoding="utf-8")
+    open_file(app, json_file)
+    select(app, "p")
+    if typed_before_drag:
+        type_text(app, "children[2].name", "Caroline")
+    drag(app, "z", before="x")
+    assert fields(app)["children[1].name"].value == "Alice"
+    type_text(app, "children[1].name", "Alicia")
+    press_save(app)
+    names = {child["id"]: child["name"] for child in read(json_file)[0]["children"]}
+    assert names == {"x": "Alicia", "y": "Bob", "z": "Caroline" if typed_before_drag else "Carol"}
+
+
+def test_form_and_tree_follow_drag(app, json_file):
+    json_file.write_text(json.dumps(NUMBERED), encoding="utf-8")
+    open_file(app, json_file)
+    select(app, "item_3")
+    drag(app, "item_3", before="item_1")
+    assert fields(app)["id"].value == "item_1"
+    rows = [c for c in walk(app.ui_controls["tree_view"].controls) if str(getattr(c, "key", None)).startswith("tree_node_")]
+    labels = [next(c.value for c in walk([row]) if isinstance(c, ft.Text)) for row in rows]
+    assert [name for label in labels for name in ("Alice", "Bob", "Carol") if name in label] == ["Carol", "Alice", "Bob"]
+
+
+def test_drag_after_typing_id(app, json_file):
+    """入力中のIDを確定してから移動する。確定できなければ移動しない"""
+    open_file(app, json_file)
+    app.app_state["auto_renumber_enabled"] = False
+    select(app, "b")
+    type_text(app, "id", "a")
+    drag(app, "b", before="a")
+    assert notifications(app) == ["[ERROR] ID 'a' は既に使用されています"]
+    assert app.app_state["raw_data"] == RECORDS
+    assert app.app_state["edit_buffer"] == {"id": "a"}
+
+    type_text(app, "id", "c")
+    drag(app, "b", before="a")
+    press_save(app)
+    assert read(json_file) == [{**RECORDS[1], "id": "c"}, {**RECORDS[0], "children": []}]
+
+
+def test_drag_while_adding_node(app, json_file):
+    json_file.write_text(json.dumps(NUMBERED), encoding="utf-8")
+    open_file(app, json_file)
+    app.on_add_data_button_click(None)
+    type_text(app, "name", "Dave")
+    drag(app, "item_3", before="item_1")
+    assert fields(app)["name"].value == "Dave"
+    click(app, "ノードを追加")
+    assert [record["name"] for record in app.app_state["raw_data"]] == ["Carol", "Alice", "Bob", "Dave"]
+
+
+def test_select_same_id_after_opening_file(app, json_file, other_file):
+    other_file.write_text('[{"id": "b", "name": "Other"}]', encoding="utf-8")
+    for path, name in ((json_file, "Bob"), (json_file, "Bob"), (other_file, "Other")):
+        open_file(app, path)
+        assert app.app_state["selected_node_id"] is None
+        select(app, "b")
+        assert fields(app)["name"].value == name
+
+
+def test_edit_second_search_result(app, json_file):
+    json_file.write_text(json.dumps(NESTED), encoding="utf-8")
+    open_file(app, json_file)
+    search(app, "o")
+    counter = app.managers["search_manager"].result_counter
+    assert (app.app_state["selected_node_id"], counter.value) == ("root.rows[1]", "1/2")
+    app.managers["search_manager"].go_to_next_result()
+    assert (app.app_state["selected_node_id"], counter.value) == ("root.rows[2]", "2/2")
+
+    for name in ("Caroline O", "Carolina O"):
+        type_text(app, "name", name)
+        press_save(app)
+        assert read(json_file)["rows"] == [{"name": "Alice"}, {"name": "Bob"}, {"name": name}]
+        assert (app.app_state["selected_node_id"], counter.value) == ("root.rows[2]", "2/2")
+
+    # 保存する前にほかのノードを動かしても、入力は消えない
+    type_text(app, "name", "Carol")
+    drag(app, "root.rows[1]", before="root.rows[0]")
+    press_save(app)
+    assert read(json_file)["rows"] == [{"name": "Bob"}, {"name": "Alice"}, {"name": "Carol"}]
+
+
+def test_search_follows_changes(app, json_file):
+    """表示する検索結果のIDが、変更後のノードを指すこと"""
+    json_file.write_text(json.dumps(NUMBERED), encoding="utf-8")
+    open_file(app, json_file)
+    manager = app.managers["search_manager"]
+
+    def found(text):
+        search(app, text)
+        return [(result["id"], app.app_state["data_map"][result["id"]]["name"]) for result in manager.search_results]
+
+    assert found("carol") == [("item_3", "Carol")]
+    drag(app, "item_3", before="item_1")
+    assert found("carol") == [("item_1", "Carol")]
+    assert fields(app)["name"].value == "Carol"
+
+    type_text(app, "id", "x")
+    press_save(app)
+    assert found("carol") == [("x", "Carol")]
+
+    # 削除した後に、ほかの検索結果を勝手に開かない
+    assert found("o") == [("item_3", "Bob"), ("x", "Carol")]
+    manager.go_to_next_result()
+    delete_selected(app)
+    assert [result["id"] for result in manager.search_results] == ["item_3"]
+    assert app.app_state["selected_node_id"] is None
+    assert (manager.result_counter.value, manager.next_button.disabled) == ("0/1", False)
+
+
+@pytest.mark.parametrize("text, count", [("o", 2), ("Alice", 1), ("なし", 0)])
+def test_search_opens_first_result(app, json_file, text, count):
+    json_file.write_text(json.dumps(NUMBERED), encoding="utf-8")
+    open_file(app, json_file)
+    search(app, text)
+    manager = app.managers["search_manager"]
+    assert len(manager.search_results) == count
+    assert manager.prev_button.disabled is True
+    assert manager.next_button.disabled is (count < 2)
+    if count:
+        assert app.app_state["selected_node_id"] == manager.search_results[0]["id"]
+
+
+def test_add_list_item_to_second_search_result(app, json_file):
+    records = [{"id": "a", "tags": ["x"]}, {"id": "b", "tags": ["x"]}]
+    json_file.write_text(json.dumps(records), encoding="utf-8")
+    open_file(app, json_file)
+    search(app, "x")
+    app.managers["search_manager"].go_to_next_result()
+    app.managers["form_manager"].add_list_item(SimpleNamespace(page=app.page), "tags")
+    assert save_buttons(app) == [True, True]
+    type_text(app, "tags[1]", "y")
+    press_save(app)
+    assert read(json_file) == [records[0], {"id": "b", "tags": ["x", "y"]}]
+
+    app.managers["form_manager"].delete_list_item(SimpleNamespace(page=app.page), "tags", 0)
+    assert save_buttons(app) == [True, True]
+    press_save(app)
+    assert read(json_file) == [records[0], {"id": "b", "tags": ["y"]}]
+
+
+def test_unsaved_input_is_discarded_with_its_node(app, json_file):
+    open_file(app, json_file)
+    select(app, "a")
+    type_text(app, "name", "Alicia")
+    select(app, "b")
+    assert save_buttons(app) == [False, False]
+
+    type_text(app, "name", "Bobby")
+    app.on_add_data_button_click(None)
+    assert app.app_state["selected_node_id"] is None
+    assert save_buttons(app) == [False, False]
+
+    type_text(app, "name", "Carol")
+    app.on_add_data_button_click(None)
+    assert save_buttons(app) == [False, False]
+    press_save(app)
+    assert read(json_file) == RECORDS
+
+
+def test_added_node_opens_even_in_move_mode(app, json_file):
+    open_file(app, json_file)
+    app.on_add_data_button_click(None)
+    type_text(app, "id", "c")
+    app.app_state["tree_drag_locked"] = False
+    click(app, "ノードを追加")
+    assert app.app_state["add_mode"] is False
+    assert app.app_state["selected_node_id"] == "c"
+    assert fields(app)["id"].value == "c"
+
+
+def test_leftover_input_is_not_carried_to_next_node(app, json_file):
+    open_file(app, json_file)
+    select(app, "a")
+    # 保存の途中で入力された文字は、未保存の印がないまま残ることがある
+    app.app_state["edit_buffer"]["name"] = "Alicia"
+    select(app, "b")
+    assert fields(app)["name"].value == "Bob"
+    type_text(app, "id", "c")
+    press_save(app)
+    assert [record["name"] for record in read(json_file)] == ["Alice", "Bob"]

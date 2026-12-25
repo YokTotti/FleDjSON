@@ -494,6 +494,14 @@ class FormManager(EventAwareManager):
         if ui_state_manager and old_selected_id:
             ui_state_manager.deselect_node()
     
+    def _set_dirty(self, is_dirty: bool) -> None:
+        """未保存の変更があるかどうかを記録し、保存・キャンセルボタンに反映する"""
+        ui_state_manager = self.app_state.get("ui_state_manager")
+        if ui_state_manager:
+            ui_state_manager.set_edit_mode(is_dirty)
+        else:
+            self.app_state["is_dirty"] = is_dirty
+
     def update_detail_buttons_state(self):
         """詳細フォームの保存・キャンセル・削除ボタンの状態を更新する"""
         is_dirty = self.app_state.get("is_dirty", False)
@@ -1922,12 +1930,7 @@ class FormManager(EventAwareManager):
                     self._key_input_order[array_parent] = self._input_counter
             
             if not self.app_state.get("is_dirty"):
-                self.app_state["is_dirty"] = True
-
-                # UIStateManagerと状態同期
-                ui_state_manager = self.app_state.get("ui_state_manager")
-                if ui_state_manager:
-                    ui_state_manager.set_edit_mode(True)
+                self._set_dirty(True)
 
                 self.update_detail_buttons_state() # ボタンの状態のみ更新
                 print("[UPDATE] Form state changed to dirty")
@@ -2018,12 +2021,7 @@ class FormManager(EventAwareManager):
         # edit_buffer に変更を記録
         self.app_state["edit_buffer"][key_path] = new_value
         if not self.app_state.get("is_dirty"):
-            self.app_state["is_dirty"] = True
-
-            # UIStateManagerと状態同期
-            ui_state_manager = self.app_state.get("ui_state_manager")
-            if ui_state_manager:
-                ui_state_manager.set_edit_mode(True)
+            self._set_dirty(True)
 
             self.update_detail_buttons_state()
             print("[UPDATE] Form state changed to dirty due to ID change")
@@ -2171,12 +2169,7 @@ class FormManager(EventAwareManager):
 
         # 変更フラグとバッファをクリア
         self.app_state["edit_buffer"].clear()
-        self.app_state["is_dirty"] = False
-
-        # UIStateManagerと状態同期
-        ui_state_manager = self.app_state.get("ui_state_manager")
-        if ui_state_manager:
-            ui_state_manager.set_edit_mode(False)
+        self._set_dirty(False)
 
         # ボタンの状態を更新
         self.update_detail_buttons_state() # is_dirty=False に基づいて更新
@@ -2206,9 +2199,7 @@ class FormManager(EventAwareManager):
             # 検索インデックスを更新(検索機能が利用可能な場合)
             search_manager = self.app_state.get("search_manager")
             if search_manager:
-                # 現在のノードIDの検索インデックスを更新
-                search_manager.update_search_index(current_node_id)
-                print(f"[OK] ノードID '{current_node_id}' の検索インデックスを更新しました")
+                search_manager.update_search_index()
         except Exception as ex:
             print(f"[WARNING] Warning: Error updating UI after save: {ex}")
             import traceback
@@ -2346,12 +2337,7 @@ class FormManager(EventAwareManager):
             
         # 変更フラグとバッファをクリア
         self.app_state["edit_buffer"].clear()
-        self.app_state["is_dirty"] = False
-        
-        # UIStateManagerと状態同期
-        ui_state_manager = self.app_state.get("ui_state_manager")
-        if ui_state_manager:
-            ui_state_manager.set_edit_mode(False)
+        self._set_dirty(False)
             
         if not update_errors:
             print("[OK] Edit buffer applied successfully.")
@@ -2373,12 +2359,7 @@ class FormManager(EventAwareManager):
             return
 
         self.app_state["edit_buffer"].clear()
-        self.app_state["is_dirty"] = False
-
-        # UIStateManagerと状態同期
-        ui_state_manager = self.app_state.get("ui_state_manager")
-        if ui_state_manager:
-            ui_state_manager.set_edit_mode(False)
+        self._set_dirty(False)
 
         selected_node_id = self.app_state.get("selected_node_id")
         if selected_node_id:
@@ -2496,42 +2477,13 @@ class FormManager(EventAwareManager):
             self.app_state["edit_buffer"][key_path] = new_list
             print(f"  Buffered list change for {key_path}: {len(new_list)} items. Added: {repr(new_item)}")
 
-            # 一時的にフォームの状態を保存
-            was_dirty = self.app_state.get("is_dirty", False)
-            if not was_dirty:
-                self.app_state["is_dirty"] = True
-
-                # UIStateManagerと状態同期
-                ui_state_manager = self.app_state.get("ui_state_manager")
-                if ui_state_manager:
-                    ui_state_manager.set_edit_mode(True)
+            self._set_dirty(True)
 
             # UIを更新(フォーム全体を再描画)
             self.update_detail_form(current_node_id)
 
             # ボタンの状態を確実に更新
             self.update_detail_buttons_state()
-
-            # 検索インデックスを即時更新(項目追加後にすぐ検索できるようにするため)
-            search_manager = self.app_state.get("search_manager")
-            if search_manager:
-                # バッファに変更を適用した一時的なノードデータを作成し、それを使って検索インデックスを更新
-                import copy
-                temp_node_data = copy.deepcopy(node_data)
-                # 変更を反映
-                if data_manager and hasattr(data_manager, "set_value_by_path"):
-                    data_manager.set_value_by_path(temp_node_data, key_path, new_list)
-                else:
-                    # フォールバック
-                    
-                    set_value_by_path(temp_node_data, key_path, new_list)
-
-                # 一時的に更新
-                self.app_state["data_map"][current_node_id] = temp_node_data
-                search_manager.update_search_index(current_node_id)
-                # 元に戻す
-                self.app_state["data_map"][current_node_id] = node_data
-                print(f"  [OK] Updated search index for node {current_node_id} after list item addition")
 
             print(f"[OK] Item addition buffered for {key_path}. Form updated.")
             NotificationSystem(page).show_success(t("notification.item_added_success").format(path=key_path))
@@ -2597,12 +2549,7 @@ class FormManager(EventAwareManager):
                             del self.app_state["edit_buffer"][k]
 
                 if not self.app_state.get("is_dirty"):
-                    self.app_state["is_dirty"] = True
-
-                    # UIStateManagerと状態同期
-                    ui_state_manager = self.app_state.get("ui_state_manager")
-                    if ui_state_manager:
-                        ui_state_manager.set_edit_mode(True)
+                    self._set_dirty(True)
 
                 # UIを更新(フォーム全体を再描画)
                 self.update_detail_form(current_node_id)
@@ -2744,7 +2691,7 @@ class FormManager(EventAwareManager):
                     print(f"  Restored form field: {key}")
 
             # dirtyフラグを設定
-            self.app_state["is_dirty"] = True
+            self._set_dirty(True)
 
             # 完了通知
             NotificationSystem(page).show_success(t("notification.new_item_added").format(path=key_path))
@@ -2957,26 +2904,22 @@ class FormManager(EventAwareManager):
             if ui_manager:
                 ui_manager.update_tree_view()
 
+            # 追加したノードを選択状態にする(追加モードも終了する)
+            ui_state_manager = self.app_state.get("ui_state_manager")
+            if ui_state_manager:
+                ui_state_manager.select_node(node_id_str, bypass_lock=True)
+            else:
+                self.app_state["add_mode"] = False
+                self.app_state["edit_buffer"].clear()
+                self._set_dirty(False)
+                self.update_detail_form(node_id_str)
+
             # 検索インデックスを更新(重要：新規追加ノードを検索可能にする)
             search_manager = self.app_state.get("search_manager")
             if search_manager:
-                # 新規ノードの場合は全インデックスを再構築する方が確実
-                search_manager.update_search_index(None)  # None を渡すと全インデックスを再構築
+                search_manager.update_search_index()
             else:
                 print("[WARNING] SearchManagerが見つからないため、検索インデックスの更新をスキップ")
-
-            # 追加モードを終了して通常モードに戻る
-            self.app_state["add_mode"] = False
-            self.app_state["edit_buffer"].clear()
-
-            # UIStateManagerと状態同期
-            ui_state_manager = self.app_state.get("ui_state_manager")
-            if ui_state_manager:
-                ui_state_manager.set_add_mode(False)
-
-            # 追加したノードを選択状態にする
-            self.app_state["selected_node_id"] = node_id_str
-            self.update_detail_form(node_id_str)
 
             # ボタンの状態を更新
             if "add_data_button" in self.ui_controls and self.ui_controls["add_data_button"]:
@@ -3109,6 +3052,11 @@ class FormManager(EventAwareManager):
             ui_manager = self.app_state.get("ui_manager")
             if ui_manager:
                 ui_manager.update_tree_view()
+
+            # 削除したノードを検索結果から除く
+            search_manager = self.app_state.get("search_manager")
+            if search_manager:
+                search_manager.update_search_index()
 
             # UIStateManagerと状態同期
             ui_state_manager = self.app_state.get("ui_state_manager")
