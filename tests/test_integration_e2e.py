@@ -1,5 +1,6 @@
 """アプリ全体を起動し、画面からの操作と同じ入口を通して動かすテスト。"""
 import json
+import os
 import re
 import threading
 from contextlib import contextmanager
@@ -315,6 +316,16 @@ def test_failed_write_keeps_file(app, json_file, monkeypatch, failure):
     assert json_file.read_bytes() == before
     assert [path.name for path in json_file.parent.iterdir() if path.suffix == ".tmp"] == []
     assert len(notifications(app)) == 1 and notifications(app)[0].startswith("[ERROR]")
+
+
+def test_private_file_is_not_readable_while_saving(app, json_file, monkeypatch):
+    json_file.chmod(0o600)
+    open_file(app, json_file)
+    modes, sync = [], os.fsync
+    monkeypatch.setattr("os.fsync", lambda fd: modes.append(os.fstat(fd).st_mode & 0o777) or sync(fd))
+    press_save(app)
+    assert modes == [0o600]
+    assert json_file.stat().st_mode & 0o777 == 0o600
 
 
 def test_save_keeps_link_and_permissions(app, json_file, tmp_path):
