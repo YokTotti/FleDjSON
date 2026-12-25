@@ -1095,3 +1095,108 @@ def test_redrawing_form_does_not_change_buffered_list(app, lists):
     lists.add("info.tags")
     assert app.app_state["edit_buffer"]["matrix"][0] == ["m1", "m2"]
     assert fields(app)["matrix[0]"].value == '["typed"]'
+
+
+def close_window(app):
+    app.page.window.on_event(SimpleNamespace(type=ft.WindowEventType.CLOSE))
+
+
+def change_records(app, change):
+    """ファイルに保存していない状態を作る"""
+    select(app, "a")
+    if change == "typing":
+        type_text(app, "name", "Alicia")
+    elif change == "applied":
+        type_text(app, "name", "Alicia")
+        click(app, "変更を保存")
+    elif change == "deleted":
+        delete_selected(app)
+    else:
+        app.on_add_data_button_click(None)
+        type_text(app, "name", "Carol")
+
+
+@pytest.mark.parametrize("change", ["typing", "applied", "deleted", "adding"])
+def test_close_window_asks_before_discarding_changes(app, json_file, change):
+    open_file(app, json_file)
+    change_records(app, change)
+    before = json.dumps(app.app_state["raw_data"]), dict(app.app_state["edit_buffer"])
+
+    close_window(app)
+    app.page.window.destroy.assert_not_called()
+    dialog = app.page.open.call_args.args[0]
+    assert [button.text for button in dialog.actions] == ["キャンセル", "保存せずに閉じる"]
+    dialog.actions[0].on_click(None)
+    app.page.window.destroy.assert_not_called()
+    assert (json.dumps(app.app_state["raw_data"]), app.app_state["edit_buffer"]) == before
+
+    close_window(app)
+    app.page.open.call_args.args[0].actions[1].on_click(None)
+    app.page.window.destroy.assert_called_once_with()
+    assert read(json_file) == RECORDS
+
+
+@pytest.mark.parametrize("state", ["no_file", "opened", "saved"])
+def test_close_window_without_asking(app, json_file, state):
+    assert app.page.window.prevent_close is True
+    if state != "no_file":
+        open_file(app, json_file)
+    if state == "saved":
+        change_records(app, "typing")
+        press_save(app)
+    app.page.window.on_event(SimpleNamespace(type=ft.WindowEventType.MOVED))
+    app.page.window.destroy.assert_not_called()
+    close_window(app)
+    app.page.open.assert_not_called()
+    app.page.window.destroy.assert_called_once_with()
+
+
+def test_close_window_waits_for_save(app, json_file, monkeypatch):
+    open_file(app, json_file)
+    change_records(app, "typing")
+    closing = threading.Thread(target=close_window, args=(app,))
+    with paused(monkeypatch, "dumps", press_save, app):
+        closing.start()
+        closing.join(0.2)
+        app.page.window.destroy.assert_not_called()
+    closing.join(10)
+    app.page.open.assert_not_called()
+    app.page.window.destroy.assert_called_once_with()
+    assert read(json_file)[0]["name"] == "Alicia"
+
+
+def test_close_window_while_opening_file(app, json_file, other_file, monkeypatch):
+    open_file(app, json_file)
+    closing = threading.Thread(target=close_window, args=(app,))
+    with paused(monkeypatch, "load", open_file, app, other_file):
+        closing.start()
+        closing.join(3)
+        app.page.window.destroy.assert_called_once_with()
+
+
+def test_close_window_with_unfinished_json(app, json_file):
+    json_file.write_text(json.dumps([{"id": "a", "matrix": [[1]]}]), encoding="utf-8")
+    open_file(app, json_file)
+    select(app, "a")
+    type_text(app, "matrix[0]", "[1, 2")
+    close_window(app)
+    app.page.open.assert_called_once()
+    app.page.window.destroy.assert_not_called()
+
+
+def test_close_window_even_if_check_fails(app, monkeypatch):
+    monkeypatch.setattr(app.managers["data_manager"], "has_unsaved_data", MagicMock(side_effect=ValueError))
+    close_window(app)
+    app.page.open.call_args.args[0].actions[1].on_click(None)
+    app.page.window.destroy.assert_called_once_with()
+
+
+def test_only_one_discard_dialog_is_open(app, json_file, other_file):
+    app.page.open.side_effect = lambda dialog: setattr(dialog, "open", True)
+    app.page.close.side_effect = lambda dialog: setattr(dialog, "open", False)
+    open_file(app, json_file)
+    change_records(app, "typing")
+    open_file(app, other_file)
+    close_window(app)
+    close_window(app)
+    assert [call.args[0].open for call in app.page.open.call_args_list] == [False, False, True]

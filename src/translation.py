@@ -256,6 +256,8 @@ class TranslationSystem:
             "dialog.unsaved_changes_message": {"ja": "保存されていない変更があります。保存しますか？", "en": "You have unsaved changes. Do you want to save them?"},
             "dialog.discard_changes_message": {"ja": "ファイルに保存していない変更があります。破棄して別のファイルを開きますか？", "en": "You have changes that are not saved to the file. Discard them and open another file?"},
             "dialog.discard_button": {"ja": "破棄して開く", "en": "Discard and Open"},
+            "dialog.close_with_changes_message": {"ja": "ファイルに保存していない変更があります。保存せずに閉じますか？", "en": "You have changes that are not saved to the file. Close without saving?"},
+            "dialog.close_button": {"ja": "保存せずに閉じる", "en": "Close Without Saving"},
             "dialog.save_as_title": {"ja": "名前を付けて保存", "en": "Save As"},
             "dialog.open_file": {"ja": "JSONファイルを開く", "en": "Open JSON File"},
             "dialog.confirm_save": {"ja": "保存の確認", "en": "Confirm Save"},
