@@ -7,7 +7,7 @@
 FleDjSONは、JSONデータを視覚的に編集・操作できる汎用GUIエディタアプリケーションです。ツリー表示によるデータ閲覧と、直感的なフォームインターフェースによる編集をサポートしています。
 
 [![Python](https://img.shields.io/badge/Python-3.12%2B-blue)](https://www.python.org/)
-[![Flet](https://img.shields.io/badge/Flet-0.28.2%2B-green)](https://flet.dev/)
+[![Flet](https://img.shields.io/badge/Flet-0.28.3-green)](https://flet.dev/)
 [![License](https://img.shields.io/badge/License-MIT-yellow)](LICENSE.md)
 [![Code Lines](https://img.shields.io/badge/Lines%20of%20Code-18%2C786-brightgreen)](https://github.com/yok-tottii/FleDjSON)
 
@@ -78,7 +78,7 @@ uv export --format requirements-txt --output-file requirements.txt --no-hashes -
 pip install -r requirements.txt
 
 # または、pyproject.tomlから直接インストール
-pip install flet[all]>=0.28.2
+pip install "flet[all]==0.28.3" "fastapi<0.145"
 
 # アプリケーションを実行
 flet run src/main.py

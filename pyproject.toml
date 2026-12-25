@@ -8,19 +8,26 @@ authors = [
 readme = "README.md"
 requires-python = ">=3.12,<3.14"
 dependencies = [
-    "flet[all] (==0.28.2)",
+    "flet[all] (==0.28.3)",
     "pyinstaller (>=6.13.0,<7.0.0)"
 ]
 
 [dependency-groups]
 dev = [
-    "pytest (>=7.4.0,<8.0.0)",
-    "pytest-cov (>=4.1.0,<5.0.0)",
+    "pytest (>=9.0.3,<10.0.0)",
+    "pytest-cov (>=7.0.0,<8.0.0)",
     "pytest-mock (>=3.12.0,<4.0.0)"
 ]
 
 [tool.uv]
 package = false
+# 公開直後の版は、改ざんされていても気付かれていない可能性があるため使わない
+exclude-newer = "14 days"
+constraint-dependencies = [
+    "fastapi<0.145",  # 0.145以降はFlet 0.28系のブラウザ表示が起動しない
+    "starlette>=1.3.1",
+    "setuptools>=84.1.0",
+]
 
 
 [tool.flet]

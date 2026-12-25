@@ -823,7 +823,8 @@ class FleDjSONApp:
                             error_handler.logger.info(f"バックアップファイルを作成しました: {backup_file}")
                     
                     # ファイル保存
-                    data_manager.save_json_file(file_path)
+                    if not data_manager.save_json_file(file_path):
+                        raise OSError(file_path)
                     
                 except (IOError, PermissionError) as io_err:
                     # 書き込み関連のエラー
@@ -1625,7 +1626,8 @@ class FleDjSONApp:
             form_manager.save_changes(dummy_event)
         
         try:
-            data_manager.save_json_file(file_path)
+            if not data_manager.save_json_file(file_path):
+                raise OSError(file_path)
             
             # 削除フラグをリセット
             self.app_state["node_deleted_since_last_save"] = False

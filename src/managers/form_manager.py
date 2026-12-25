@@ -13,7 +13,8 @@ import os
 import uuid
 import copy
 import re
-from collections import defaultdict
+import threading
+from collections import Counter, defaultdict
 from managers.event_aware_manager import EventAwareManager
 from event_hub import EventHub, EventType
 from translation import t
@@ -73,6 +74,7 @@ class FormManager(EventAwareManager):
         # 入力順序追跡用のマップを初期化(キーパスを入力順にマッピング)
         self._key_input_order = {}
         self._input_counter = 0  # 入力順序をカウントする変数
+        self._input_lock = threading.RLock()  # 入力イベントを1件ずつ処理するためのロック
 
         # コールバック関数の初期化
         self._on_save_callback = None
@@ -593,39 +595,99 @@ class FormManager(EventAwareManager):
         if not detail_form_column:
             return
 
-        # ハイライトされたコントロールを再帰的に検索（key属性を優先）
-        def find_control_with_key(controls, target_key):
-            """key属性を持つコントロールを検索"""
-            for control in controls:
-                # key属性を直接チェック
-                if hasattr(control, 'key') and control.key == target_key:
-                    return control
+        try:
+            detail_form_column.scroll_to(key=f"field_{first_highlight_path}", duration=300)
+        except (AttributeError, RuntimeError, ValueError) as e:
+            print(f"[WARNING] スクロールに失敗: {e}")
 
-                # 子コントロールを再帰的に検索
-                if hasattr(control, 'controls'):
-                    result = find_control_with_key(control.controls, target_key)
-                    if result:
-                        return result
-                if hasattr(control, 'content') and control.content:
-                    if hasattr(control.content, 'controls'):
-                        result = find_control_with_key(control.content.controls, target_key)
-                        if result:
-                            return result
+    def _mark_highlighted(self, control: ft.Control, key_path: str) -> ft.Control:
+        """
+        ハイライト中の項目に、スクロール先の目印を付ける
 
-            return None
+        入力欄やその親にkeyを付けると、1文字入力するたびに部品が作り直されて
+        フォーカスが外れるため、keyは目印専用の部品だけに付ける。
+        """
+        return ft.Stack([ft.Container(key=f"field_{key_path}", height=1), control])
 
-        # key属性でコントロールを検索
-        target_key = f"field_{first_highlight_path}"
-        highlighted_control = find_control_with_key(detail_form_column.controls, target_key)
+    @staticmethod
+    def _get_field_type(value: Any, field_info: Optional[Dict]) -> str:
+        """
+        入力欄の種類を決めるための型名を返す
 
-        if highlighted_control:
-            try:
-                # scroll_toメソッドが使用可能な場合はスクロール
-                if hasattr(detail_form_column, 'scroll_to'):
-                    detail_form_column.scroll_to(key=target_key, duration=300)
-                print(f"[SCROLL] ハイライトフィールド '{first_highlight_path}' へスクロールしました")
-            except (AttributeError, RuntimeError, ValueError) as e:
-                print(f"[WARNING] スクロールに失敗: {e}")
+        項目の値の型はレコードごとに異なる場合があるため、実際の値の型を使う。
+        値がnullのときだけ、他のレコードで最も多い型を使う。
+        """
+        for python_type, name in [(bool, "bool"), (int, "int"), (float, "float"), (str, "string"), (list, "list"), (dict, "dict")]:
+            if isinstance(value, python_type):
+                return name
+        types = [name for name, _ in (field_info or {}).get("types", []) if name != "null"]
+        return types[0].split("[")[0] if types else "unknown"
+
+    def _build_input(self, value: Any, field_type: str, key_path: str, highlight_style: Optional[Dict] = None,
+                     is_id: bool = False, label: Optional[str] = None, expand: Optional[bool] = None) -> ft.TextField:
+        """
+        値を1つ編集するテキスト入力欄を作る
+
+        Args:
+            value: 表示する値
+            field_type: _get_field_typeが返す型名。入力された文字列はこの型に変換される
+            key_path: 値のキーパス
+            highlight_style: 検索でハイライトする場合のスタイル
+            is_id: レコードのIDの場合はTrue
+            label: 入力欄のラベル
+            expand: 行の残りの幅に広げる場合はTrue
+        """
+        highlight_style = highlight_style or {}
+        is_json = field_type in ("dict", "list")
+        if value is None:
+            text = ""
+        elif is_json:
+            text = json.dumps(value, ensure_ascii=False)
+        else:
+            text = str(value)
+        multiline = is_json or (isinstance(value, str) and (len(value) > 60 or '\n' in value))
+
+        hint_text = None
+        if is_id:
+            hint_text = t("form.id_field_hint")
+        elif is_json:
+            hint_text = t("form.dict_json_hint") if field_type == "dict" else t("form.list_json_hint")
+
+        return ft.TextField(
+            label=label,
+            value=text,
+            multiline=multiline,
+            min_lines=1,
+            max_lines=(10 if is_json else 5) if multiline else 1,
+            keyboard_type=ft.KeyboardType.NUMBER if field_type in ("int", "float") else None,
+            dense=True,
+            expand=expand,
+            hint_text=hint_text,
+            data={"path": key_path, "type": "json" if is_json else field_type, "is_id": is_id},
+            on_change=self.on_id_field_change if is_id else self.on_form_field_change,
+            bgcolor=highlight_style.get("bgcolor"),
+            border_color=highlight_style.get("border_color"),
+        )
+
+    def _build_list_item_input(self, items: List[Any], index: int, key_path: str,
+                               highlight_style: Optional[Dict] = None) -> ft.Control:
+        """リストの要素を1つ編集する入力欄を作る"""
+        item = items[index]
+        # nullの要素には、他の要素で最も多い型を使う
+        others = Counter(self._get_field_type(other, None) for other in items if other is not None)
+        field_type = self._get_field_type(item, {"types": others.most_common()})
+        if field_type == "bool":
+            return ft.Container(
+                content=ft.Checkbox(
+                    value=item,
+                    tristate=item is None,
+                    data={"path": key_path, "type": "bool"},
+                    on_change=self.on_form_field_change,
+                ),
+                expand=True,
+                bgcolor=(highlight_style or {}).get("bgcolor"),
+            )
+        return self._build_input(item, field_type, key_path, highlight_style, expand=True)
 
     def build_form_controls(self, data_obj: dict, field_details_map: dict, key_prefix: str = "") -> list[ft.Control]:
         """
@@ -649,7 +711,7 @@ class FormManager(EventAwareManager):
                 pass
 
         controls = []
-        id_key = self.app_state["analysis_results"]["heuristic_suggestions"].get("identifier", "id")
+        id_key = self.app_state["analysis_results"]["heuristic_suggestions"].get("identifier")
         keys_order = list(data_obj.keys())
 
         # IDキーを先頭に移動
@@ -662,17 +724,9 @@ class FormManager(EventAwareManager):
             current_key_path = f"{key_prefix}.{key}" if key_prefix else key
             is_id_field = (current_key_path == id_key)
 
-            # フィールド情報の取得とタイプの判定
-            field_info = field_details_map.get(current_key_path)
-            field_type = "unknown"
-            if field_info and field_info["types"]:
-                field_type = field_info["types"][0][0]
-            elif isinstance(value, bool): field_type = "bool"
-            elif isinstance(value, int): field_type = "int"
-            elif isinstance(value, float): field_type = "float"
-            elif isinstance(value, list): field_type = "list"
-            elif isinstance(value, dict): field_type = "dict"
-            elif isinstance(value, str): field_type = "string"
+            # フィールド情報の取得とタイプの判定（リストの中の項目は"items[].name"の形で登録されている）
+            field_info = field_details_map.get(re.sub(r"\[\d+\]", "[]", current_key_path))
+            field_type = self._get_field_type(value, field_info)
 
             control_to_add = None
 
@@ -681,272 +735,192 @@ class FormManager(EventAwareManager):
             highlight_style = self._get_highlight_style() if is_highlighted else {}
 
             # 辞書型の場合は再帰的に処理
-            if field_type == "dict":
+            if isinstance(value, dict) and value:
                 nested_controls = self.build_form_controls(value, field_details_map, current_key_path)
-                if nested_controls:
-                    # ハイライト時はアイコンも色変更
-                    header_icon_color = Colors.AMBER if is_highlighted else None
-                    header_content = ft.Row(
-                        [
-                            ft.Icon(ft.Icons.SETTINGS_INPUT_COMPONENT, color=header_icon_color),
-                            ft.Text(key, weight=ft.FontWeight.W_500,
-                                   color=Colors.AMBER_900 if is_highlighted else None)
-                        ],
-                    )
-                    clickable_header = ft.Container(
-                        content=header_content,
-                        on_click=toggle_expansion_func,
-                        ink=True,
-                        border_radius=ft.border_radius.all(4),
-                        bgcolor=highlight_style.get("bgcolor") if is_highlighted else None,
-                    )
-                    expansion_panel = ft.ExpansionPanelList(
-                        expand_icon_color=Colors.with_opacity(0.5, Colors.ON_SURFACE),
-                        elevation=0,
-                        divider_color=Colors.with_opacity(0.3, Colors.OUTLINE),
-                        controls=[
-                            ft.ExpansionPanel(
-                                header=clickable_header,
-                                content=ft.Container(
-                                    content=ft.Column(nested_controls, spacing=8),
-                                    padding=ft.padding.only(left=10, top=5, bottom=5)
-                                ),
-                                bgcolor=Colors.with_opacity(0.03, Colors.ON_SURFACE_VARIANT),
-                                expanded=True,  # デフォルトで展開
-                            )
-                        ],
-                        data=current_key_path
-                    )
-                    # ハイライト時はボーダーでラップ
-                    if is_highlighted:
-                        control_to_add = ft.Container(
-                            content=expansion_panel,
-                            border=ft.border.all(highlight_style.get("border_width", 2),
-                                                highlight_style.get("border_color", Colors.AMBER)),
-                            border_radius=5,
-                            key=f"field_{current_key_path}",  # スクロール用のキー属性
-                            data={"path": current_key_path, "highlighted": True}
+                # ハイライト時はアイコンも色変更
+                header_icon_color = Colors.AMBER if is_highlighted else None
+                header_content = ft.Row(
+                    [
+                        ft.Icon(ft.Icons.SETTINGS_INPUT_COMPONENT, color=header_icon_color),
+                        ft.Text(key, weight=ft.FontWeight.W_500,
+                               color=Colors.AMBER_900 if is_highlighted else None)
+                    ],
+                )
+                clickable_header = ft.Container(
+                    content=header_content,
+                    on_click=toggle_expansion_func,
+                    ink=True,
+                    border_radius=ft.border_radius.all(4),
+                    bgcolor=highlight_style.get("bgcolor") if is_highlighted else None,
+                )
+                expansion_panel = ft.ExpansionPanelList(
+                    expand_icon_color=Colors.with_opacity(0.5, Colors.ON_SURFACE),
+                    elevation=0,
+                    divider_color=Colors.with_opacity(0.3, Colors.OUTLINE),
+                    controls=[
+                        ft.ExpansionPanel(
+                            header=clickable_header,
+                            content=ft.Container(
+                                content=ft.Column(nested_controls, spacing=8),
+                                padding=ft.padding.only(left=10, top=5, bottom=5)
+                            ),
+                            bgcolor=Colors.with_opacity(0.03, Colors.ON_SURFACE_VARIANT),
+                            expanded=True,  # デフォルトで展開
                         )
-                    else:
-                        control_to_add = expansion_panel
+                    ],
+                    data=current_key_path
+                )
+                # ハイライト時はボーダーでラップ
+                if is_highlighted:
+                    control_to_add = self._mark_highlighted(ft.Container(
+                        content=expansion_panel,
+                        border=ft.border.all(highlight_style.get("border_width", 2),
+                                            highlight_style.get("border_color", Colors.AMBER)),
+                        border_radius=5,
+                        data={"path": current_key_path, "highlighted": True}
+                    ), current_key_path)
                 else:
-                    text_area = ft.TextField(
-                        label=key,
-                        value=str(value),
-                        multiline=True,
-                        min_lines=3,
-                        max_lines=10,
-                        dense=True,
-                        key=f"field_{current_key_path}",  # スクロール用のキー属性
-                        data={"path": current_key_path, "type": "dict"},
-                        on_change=self.on_form_field_change,
-                        hint_text=t("form.dict_json_hint"),
-                        bgcolor=highlight_style.get("bgcolor") if is_highlighted else None,
-                        border_color=highlight_style.get("border_color") if is_highlighted else None,
-                    )
-                    control_to_add = ft.Container(
-                        content=ft.Column([
-                            ft.Text(t("form.dict_type"), size=12, color=Colors.ON_SURFACE_VARIANT),
-                            text_area
-                        ]),
-                        data={"path": current_key_path, "type": "dict", "highlighted": is_highlighted}
-                    )
+                    control_to_add = expansion_panel
 
             # リスト型の場合
-            elif field_type.startswith("list"):
-                if isinstance(value, list):
-                    list_items_controls = []
-                    for index, item in enumerate(value):
-                        item_prefix = f"{current_key_path}[{index}]"
-                        # リスト要素のハイライト判定
-                        is_item_highlighted = self._is_field_highlighted(item_prefix)
-                        item_highlight_style = self._get_highlight_style() if is_item_highlighted else {}
+            elif isinstance(value, list):
+                list_items_controls = []
+                for index, item in enumerate(value):
+                    item_prefix = f"{current_key_path}[{index}]"
+                    # リスト要素のハイライト判定
+                    is_item_highlighted = self._is_field_highlighted(item_prefix)
+                    item_highlight_style = self._get_highlight_style() if is_item_highlighted else {}
 
-                        if isinstance(item, dict):
-                            dict_header = ft.Row([
-                                ft.Text(f"[{index}]", weight=ft.FontWeight.W_500,
-                                       color=Colors.AMBER_900 if is_item_highlighted else None),
-                                ft.IconButton(
-                                    icon=ft.Icons.DELETE_OUTLINE,
-                                    icon_size=16,
-                                    tooltip=t("form.delete_item_tooltip").format(index=index),
-                                    data={"key_path": current_key_path, "index": index},
-                                    on_click=lambda e: self.delete_list_item(e, e.control.data["key_path"], e.control.data["index"])
-                                )
-                            ])
-                            list_items_controls.append(dict_header)
-                            nested_item_controls = self.build_form_controls(item, field_details_map, item_prefix)
-                            # ハイライト時はボーダー色を変更
-                            item_border_color = item_highlight_style.get("border_color", Colors.OUTLINE_VARIANT) if is_item_highlighted else Colors.OUTLINE_VARIANT
-                            item_border_width = item_highlight_style.get("border_width", 1) if is_item_highlighted else 1
-                            list_items_controls.append(
-                                ft.Container(
-                                    content=ft.Column(nested_item_controls, spacing=5),
-                                    padding=ft.padding.only(left=15),
-                                    border=ft.border.all(item_border_width, item_border_color),
-                                    border_radius=5,
-                                    margin=ft.margin.only(bottom=10),
-                                    bgcolor=item_highlight_style.get("bgcolor") if is_item_highlighted else None,
-                                    data={"path": item_prefix, "highlighted": is_item_highlighted}
-                                )
+                    if isinstance(item, dict) and item:
+                        dict_header = ft.Row([
+                            ft.Text(f"[{index}]", weight=ft.FontWeight.W_500,
+                                   color=Colors.AMBER_900 if is_item_highlighted else None),
+                            ft.IconButton(
+                                icon=ft.Icons.DELETE_OUTLINE,
+                                icon_size=16,
+                                tooltip=t("form.delete_item_tooltip").format(index=index),
+                                data={"key_path": current_key_path, "index": index},
+                                on_click=lambda e: self.delete_list_item(e, e.control.data["key_path"], e.control.data["index"])
                             )
-                        else:
-                            # プリミティブ要素のハイライト
-                            item_row = ft.Row([
-                                ft.Text(f"[{index}]",
-                                       color=Colors.AMBER_900 if is_item_highlighted else None),
-                                ft.TextField(
-                                    value=str(item),
-                                    expand=True,
-                                    dense=True,
-                                    data={"path": item_prefix, "type": "list_item"},
-                                    on_change=self.on_form_field_change,
-                                    bgcolor=item_highlight_style.get("bgcolor") if is_item_highlighted else None,
-                                    border_color=item_highlight_style.get("border_color") if is_item_highlighted else None,
-                                ),
-                                ft.IconButton(
-                                    icon=ft.Icons.DELETE_OUTLINE,
-                                    icon_size=16,
-                                    tooltip=t("form.delete_item_tooltip").format(index=index),
-                                    data={"key_path": current_key_path, "index": index},
-                                    on_click=lambda e: self.delete_list_item(e, e.control.data["key_path"], e.control.data["index"])
-                                )
-                            ])
-                            list_items_controls.append(item_row)
-
-                    add_item_button = ft.TextButton(
-                        t("form.add_item_button"),
-                        icon=ft.Icons.ADD,
-                        on_click=lambda e, kp=current_key_path: self.add_list_item(e, kp),
-                        data=current_key_path
-                    )
-
-                    # リスト全体のハイライト
-                    header_icon_color = Colors.AMBER if is_highlighted else None
-                    header_content = ft.Row(
-                        [
-                            ft.Icon(ft.Icons.FORMAT_LIST_NUMBERED, color=header_icon_color),
-                            ft.Text(f"{key} [{len(value)} items]", weight=ft.FontWeight.W_500,
-                                   color=Colors.AMBER_900 if is_highlighted else None)
-                        ],
-                    )
-                    clickable_header = ft.Container(
-                        content=header_content,
-                        on_click=toggle_expansion_func,
-                        ink=True,
-                        border_radius=ft.border_radius.all(4),
-                        bgcolor=highlight_style.get("bgcolor") if is_highlighted else None,
-                    )
-                    expansion_panel = ft.ExpansionPanelList(
-                        expand_icon_color=Colors.with_opacity(0.5, Colors.ON_SURFACE),
-                        elevation=0,
-                        divider_color=Colors.with_opacity(0.3, Colors.OUTLINE),
-                        controls=[
-                            ft.ExpansionPanel(
-                                header=clickable_header,
-                                content=ft.Container(
-                                    content=ft.Column(
-                                        list_items_controls + [add_item_button],
-                                        spacing=5
-                                    ),
-                                    padding=ft.padding.only(left=10, top=5, bottom=5)
-                                ),
-                                bgcolor=Colors.with_opacity(0.03, Colors.ON_SURFACE_VARIANT),
-                                expanded=True,  # デフォルトで展開
+                        ])
+                        list_items_controls.append(dict_header)
+                        nested_item_controls = self.build_form_controls(item, field_details_map, item_prefix)
+                        # ハイライト時はボーダー色を変更
+                        item_border_color = item_highlight_style.get("border_color", Colors.OUTLINE_VARIANT) if is_item_highlighted else Colors.OUTLINE_VARIANT
+                        item_border_width = item_highlight_style.get("border_width", 1) if is_item_highlighted else 1
+                        list_items_controls.append(
+                            ft.Container(
+                                content=ft.Column(nested_item_controls, spacing=5),
+                                padding=ft.padding.only(left=15),
+                                border=ft.border.all(item_border_width, item_border_color),
+                                border_radius=5,
+                                margin=ft.margin.only(bottom=10),
+                                bgcolor=item_highlight_style.get("bgcolor") if is_item_highlighted else None,
+                                data={"path": item_prefix, "highlighted": is_item_highlighted}
                             )
-                        ],
-                        data=current_key_path
-                    )
-                    # ハイライト時はボーダーでラップ
-                    if is_highlighted:
-                        control_to_add = ft.Container(
-                            content=expansion_panel,
-                            border=ft.border.all(highlight_style.get("border_width", 2),
-                                                highlight_style.get("border_color", Colors.AMBER)),
-                            border_radius=5,
-                            key=f"field_{current_key_path}",  # スクロール用のキー属性
-                            data={"path": current_key_path, "highlighted": True}
                         )
                     else:
-                        control_to_add = expansion_panel
+                        # プリミティブ要素のハイライト
+                        item_row = ft.Row([
+                            ft.Text(f"[{index}]",
+                                   color=Colors.AMBER_900 if is_item_highlighted else None),
+                            self._build_list_item_input(value, index, item_prefix, item_highlight_style),
+                            ft.IconButton(
+                                icon=ft.Icons.DELETE_OUTLINE,
+                                icon_size=16,
+                                tooltip=t("form.delete_item_tooltip").format(index=index),
+                                data={"key_path": current_key_path, "index": index},
+                                on_click=lambda e: self.delete_list_item(e, e.control.data["key_path"], e.control.data["index"])
+                            )
+                        ])
+                        list_items_controls.append(item_row)
+
+                add_item_button = ft.TextButton(
+                    t("form.add_item_button"),
+                    icon=ft.Icons.ADD,
+                    on_click=lambda e, kp=current_key_path: self.add_list_item(e, kp),
+                    data=current_key_path
+                )
+
+                # リスト全体のハイライト
+                header_icon_color = Colors.AMBER if is_highlighted else None
+                header_content = ft.Row(
+                    [
+                        ft.Icon(ft.Icons.FORMAT_LIST_NUMBERED, color=header_icon_color),
+                        ft.Text(f"{key} [{len(value)} items]", weight=ft.FontWeight.W_500,
+                               color=Colors.AMBER_900 if is_highlighted else None)
+                    ],
+                )
+                clickable_header = ft.Container(
+                    content=header_content,
+                    on_click=toggle_expansion_func,
+                    ink=True,
+                    border_radius=ft.border_radius.all(4),
+                    bgcolor=highlight_style.get("bgcolor") if is_highlighted else None,
+                )
+                expansion_panel = ft.ExpansionPanelList(
+                    expand_icon_color=Colors.with_opacity(0.5, Colors.ON_SURFACE),
+                    elevation=0,
+                    divider_color=Colors.with_opacity(0.3, Colors.OUTLINE),
+                    controls=[
+                        ft.ExpansionPanel(
+                            header=clickable_header,
+                            content=ft.Container(
+                                content=ft.Column(
+                                    list_items_controls + [add_item_button],
+                                    spacing=5
+                                ),
+                                padding=ft.padding.only(left=10, top=5, bottom=5)
+                            ),
+                            bgcolor=Colors.with_opacity(0.03, Colors.ON_SURFACE_VARIANT),
+                            expanded=True,  # デフォルトで展開
+                        )
+                    ],
+                    data=current_key_path
+                )
+                # ハイライト時はボーダーでラップ
+                if is_highlighted:
+                    control_to_add = self._mark_highlighted(ft.Container(
+                        content=expansion_panel,
+                        border=ft.border.all(highlight_style.get("border_width", 2),
+                                            highlight_style.get("border_color", Colors.AMBER)),
+                        border_radius=5,
+                        data={"path": current_key_path, "highlighted": True}
+                    ), current_key_path)
                 else:
-                    text_area = ft.TextField(
-                        label=key,
-                        value=str(value),
-                        multiline=True,
-                        min_lines=3,
-                        max_lines=10,
-                        dense=True,
-                        key=f"field_{current_key_path}",  # スクロール用のキー属性
-                        data=current_key_path,
-                        on_change=self.on_form_field_change,
-                        hint_text=t("form.list_json_hint"),
-                        bgcolor=highlight_style.get("bgcolor") if is_highlighted else None,
-                        border_color=highlight_style.get("border_color") if is_highlighted else None,
-                    )
-                    control_to_add = ft.Container(
-                        content=ft.Column([
-                            ft.Text(t("form.list_type"), size=12, color=Colors.ON_SURFACE_VARIANT),
-                            text_area
-                        ]),
-                        data={"path": current_key_path, "highlighted": is_highlighted}
-                    )
+                    control_to_add = expansion_panel
 
             # ブール型の場合
             elif field_type == "bool":
                 checkbox = ft.Checkbox(
                     label=key,
-                    value=bool(value),
+                    value=value,
+                    tristate=value is None,
                     data={"path": current_key_path, "type": "bool"},
                     on_change=self.on_form_field_change,
                     fill_color=Colors.AMBER if is_highlighted else None,
                 )
                 # ハイライト時はコンテナでラップ
                 if is_highlighted:
-                    control_to_add = ft.Container(
+                    control_to_add = self._mark_highlighted(ft.Container(
                         content=checkbox,
                         bgcolor=highlight_style.get("bgcolor"),
                         border=ft.border.all(highlight_style.get("border_width", 2),
                                             highlight_style.get("border_color", Colors.AMBER)),
                         border_radius=5,
                         padding=5,
-                        key=f"field_{current_key_path}",  # スクロール用のキー属性
                         data={"path": current_key_path, "highlighted": True}
-                    )
+                    ), current_key_path)
                 else:
                     control_to_add = checkbox
 
-            # 数値型の場合
-            elif field_type == "int" or field_type == "float":
-                control_to_add = ft.TextField(
-                    label=key,
-                    value=str(value),
-                    keyboard_type=ft.KeyboardType.NUMBER,
-                    key=f"field_{current_key_path}",  # スクロール用のキー属性
-                    data={"path": current_key_path, "is_id": is_id_field, "highlighted": is_highlighted},
-                    dense=True,
-                    hint_text=t("form.id_field_hint") if is_id_field else None,
-                    on_change=self.on_id_field_change if is_id_field else self.on_form_field_change,
-                    bgcolor=highlight_style.get("bgcolor") if is_highlighted else None,
-                    border_color=highlight_style.get("border_color") if is_highlighted else None,
-                )
-
-            # その他の型(文字列など)の場合
+            # その他の型（文字列、数値、空の辞書など）の場合
             else:
-                control_to_add = ft.TextField(
-                    label=key,
-                    value=str(value) if value is not None else "",
-                    multiline=isinstance(value, str) and (len(value) > 60 or '\n' in value),
-                    min_lines=1,
-                    max_lines=5 if isinstance(value, str) and (len(value) > 60 or '\n' in value) else 1,
-                    dense=True,
-                    key=f"field_{current_key_path}",  # スクロール用のキー属性
-                    data={"path": current_key_path, "is_id": is_id_field, "highlighted": is_highlighted},
-                    hint_text=t("form.id_field_hint") if is_id_field else None,
-                    on_change=self.on_id_field_change if is_id_field else self.on_form_field_change,
-                    bgcolor=highlight_style.get("bgcolor") if is_highlighted else None,
-                    border_color=highlight_style.get("border_color") if is_highlighted else None,
+                control_to_add = self._build_input(
+                    value, field_type, current_key_path, highlight_style, is_id=is_id_field, label=key
                 )
+                if is_highlighted:
+                    control_to_add = self._mark_highlighted(control_to_add, current_key_path)
 
             if control_to_add:
                 controls.append(control_to_add)
@@ -982,7 +956,8 @@ class FormManager(EventAwareManager):
         # 既存のデータから典型的な構造を推測して新規作成フォームを構築
         try:
             # 典型的なノードを見つける
-            id_key = self.app_state["analysis_results"]["heuristic_suggestions"].get("identifier", "id")
+            # IDを持たないデータではNoneになり、ID項目を付け足さない
+            id_key = self.app_state["analysis_results"]["heuristic_suggestions"].get("identifier")
 
             # 重要な修正: edit_bufferが空の場合のみ初期化する
             # 既に値が入力されている場合は既存のedit_bufferを使用
@@ -990,23 +965,25 @@ class FormManager(EventAwareManager):
                 print("  Initializing new edit_buffer with template values")
                 sample_obj = None
 
-                if isinstance(self.app_state["raw_data"], list) and len(self.app_state["raw_data"]) > 0:
+                raw_data = self.app_state["raw_data"]
+                records = raw_data if isinstance(raw_data, list) else [raw_data]
+                if records:
                     # サンプルとしてノードを1つ選択
-                    for item in self.app_state["raw_data"]:
+                    for item in records:
                         if isinstance(item, dict) and id_key in item:
                             sample_obj = item
                             break
 
                     # サンプルが見つからなければ最初の辞書型オブジェクトを使用
                     if sample_obj is None:
-                        for item in self.app_state["raw_data"]:
+                        for item in records:
                             if isinstance(item, dict):
                                 sample_obj = item
                                 break
 
                 if sample_obj is None:
                     # サンプルが見つからない場合は最小限のオブジェクトを作成
-                    sample_obj = {id_key: ""}
+                    sample_obj = {id_key: ""} if id_key else {}
 
                 # テンプレートオブジェクトの作成(ディープコピー)
                 template_obj = copy.deepcopy(sample_obj)
@@ -1019,7 +996,7 @@ class FormManager(EventAwareManager):
                                 reset_values(value)  # 再帰的に処理
                             elif isinstance(value, str):
                                 obj[key] = ""  # 文字列は空にする
-                            elif isinstance(value, (int, float)):
+                            elif isinstance(value, (int, float)) and not isinstance(value, bool):
                                 obj[key] = 0  # 数値は0にする
                             elif isinstance(value, bool):
                                 obj[key] = False  # 真偽値はFalseにする
@@ -1037,7 +1014,7 @@ class FormManager(EventAwareManager):
                                 # 単純な型の場合は適切なデフォルト値を追加
                                 if isinstance(first_item, str):
                                     obj.append("")
-                                elif isinstance(first_item, (int, float)):
+                                elif isinstance(first_item, (int, float)) and not isinstance(first_item, bool):
                                     obj.append(0)
                                 elif isinstance(first_item, bool):
                                     obj.append(False)
@@ -1046,6 +1023,10 @@ class FormManager(EventAwareManager):
 
                 # テンプレートの値をリセット
                 reset_values(template_obj)
+                # 見本にしたレコードの子は引き継がない
+                children_key = self.app_state.get("children_key")
+                if children_key in template_obj:
+                    template_obj[children_key] = []
 
                 # 新しいedit_bufferを初期化
                 self.app_state["edit_buffer"] = {}
@@ -1116,7 +1097,7 @@ class FormManager(EventAwareManager):
                     else: # float や bool など、通常IDには使われない型の場合もUUIDを生成
                          new_id = str(uuid.uuid4())
 
-                if new_id is not None:
+                if id_key and new_id is not None:
                     # IDをバッファに設定
                     self.app_state["edit_buffer"][id_key] = new_id
                     print(f"  Auto-generated ID set in edit_buffer: {id_key} = {new_id}")
@@ -1361,7 +1342,8 @@ class FormManager(EventAwareManager):
         # 既存のデータから典型的な構造を推測して新規作成フォームを構築
         try:
             # 典型的なノードを見つける
-            id_key = self.app_state["analysis_results"]["heuristic_suggestions"].get("identifier", "id")
+            # IDを持たないデータではNoneになり、ID項目を付け足さない
+            id_key = self.app_state["analysis_results"]["heuristic_suggestions"].get("identifier")
 
             # 重要な修正: edit_bufferが空の場合のみ初期化する
             # 既に値が入力されている場合は既存のedit_bufferを使用
@@ -1369,23 +1351,25 @@ class FormManager(EventAwareManager):
                 print("  Initializing new edit_buffer with template values")
                 sample_obj = None
 
-                if isinstance(self.app_state["raw_data"], list) and len(self.app_state["raw_data"]) > 0:
+                raw_data = self.app_state["raw_data"]
+                records = raw_data if isinstance(raw_data, list) else [raw_data]
+                if records:
                     # サンプルとしてノードを1つ選択
-                    for item in self.app_state["raw_data"]:
+                    for item in records:
                         if isinstance(item, dict) and id_key in item:
                             sample_obj = item
                             break
 
                     # サンプルが見つからなければ最初の辞書型オブジェクトを使用
                     if sample_obj is None:
-                        for item in self.app_state["raw_data"]:
+                        for item in records:
                             if isinstance(item, dict):
                                 sample_obj = item
                                 break
 
                 if sample_obj is None:
                     # サンプルが見つからない場合は最小限のオブジェクトを作成
-                    sample_obj = {id_key: ""}
+                    sample_obj = {id_key: ""} if id_key else {}
 
                 # テンプレートオブジェクトの作成(ディープコピー)
                 template_obj = copy.deepcopy(sample_obj)
@@ -1398,7 +1382,7 @@ class FormManager(EventAwareManager):
                                 reset_values(value)  # 再帰的に処理
                             elif isinstance(value, str):
                                 obj[key] = ""  # 文字列は空にする
-                            elif isinstance(value, (int, float)):
+                            elif isinstance(value, (int, float)) and not isinstance(value, bool):
                                 obj[key] = 0  # 数値は0にする
                             elif isinstance(value, bool):
                                 obj[key] = False  # 真偽値はFalseにする
@@ -1416,7 +1400,7 @@ class FormManager(EventAwareManager):
                                 # 単純な型の場合は適切なデフォルト値を追加
                                 if isinstance(first_item, str):
                                     obj.append("")
-                                elif isinstance(first_item, (int, float)):
+                                elif isinstance(first_item, (int, float)) and not isinstance(first_item, bool):
                                     obj.append(0)
                                 elif isinstance(first_item, bool):
                                     obj.append(False)
@@ -1425,6 +1409,10 @@ class FormManager(EventAwareManager):
 
                 # テンプレートの値をリセット
                 reset_values(template_obj)
+                # 見本にしたレコードの子は引き継がない
+                children_key = self.app_state.get("children_key")
+                if children_key in template_obj:
+                    template_obj[children_key] = []
 
                 # 新しいedit_bufferを初期化
                 self.app_state["edit_buffer"] = {}
@@ -1495,7 +1483,7 @@ class FormManager(EventAwareManager):
                     else: # float や bool など、通常IDには使われない型の場合もUUIDを生成
                          new_id = str(uuid.uuid4())
 
-                if new_id is not None:
+                if id_key and new_id is not None:
                     # IDをバッファに設定
                     self.app_state["edit_buffer"][id_key] = new_id
                     print(f"  Auto-generated ID set in edit_buffer: {id_key} = {new_id}")
@@ -1669,7 +1657,7 @@ class FormManager(EventAwareManager):
                 pass
 
         controls = []
-        id_key = self.app_state["analysis_results"]["heuristic_suggestions"].get("identifier", "id")
+        id_key = self.app_state["analysis_results"]["heuristic_suggestions"].get("identifier")
         keys_order = list(data_obj.keys())
 
         # IDキーを先頭に移動
@@ -1682,17 +1670,9 @@ class FormManager(EventAwareManager):
             current_key_path = f"{key_prefix}.{key}" if key_prefix else key
             is_id_field = (current_key_path == id_key)
 
-            # フィールド情報の取得とタイプの判定
-            field_info = field_details_map.get(current_key_path)
-            field_type = "unknown"
-            if field_info and field_info["types"]:
-                field_type = field_info["types"][0][0]
-            elif isinstance(value, bool): field_type = "bool"
-            elif isinstance(value, int): field_type = "int"
-            elif isinstance(value, float): field_type = "float"
-            elif isinstance(value, list): field_type = "list"
-            elif isinstance(value, dict): field_type = "dict"
-            elif isinstance(value, str): field_type = "string"
+            # フィールド情報の取得とタイプの判定（リストの中の項目は"items[].name"の形で登録されている）
+            field_info = field_details_map.get(re.sub(r"\[\d+\]", "[]", current_key_path))
+            field_type = self._get_field_type(value, field_info)
 
             # 各フィールドの右側に削除ボタンを追加
             field_container = ft.Container(
@@ -1718,164 +1698,118 @@ class FormManager(EventAwareManager):
             control_to_add = None
 
             # 辞書型の場合は再帰的に処理
-            if field_type == "dict":
+            if isinstance(value, dict) and value:
                 nested_controls = self.build_add_form_controls(value, field_details_map, current_key_path)
-                if nested_controls:
-                    header_content = ft.Row(
-                        [
-                            ft.Icon(ft.Icons.SETTINGS_INPUT_COMPONENT),
-                            ft.Text(key, weight=ft.FontWeight.W_500)
-                        ],
-                    )
-                    clickable_header = ft.Container(
-                        content=header_content,
-                        on_click=toggle_expansion_func,
-                        ink=True,
-                        border_radius=ft.border_radius.all(4),
-                    )
-                    control_to_add = ft.ExpansionPanelList(
-                        expand_icon_color=Colors.with_opacity(0.5, Colors.ON_SURFACE),
-                        elevation=0,
-                        divider_color=Colors.with_opacity(0.3, Colors.OUTLINE),
-                        controls=[
-                            ft.ExpansionPanel(
-                                header=clickable_header,
-                                content=ft.Container(
-                                    content=ft.Column(nested_controls, spacing=8),
-                                    padding=ft.padding.only(left=10, top=5, bottom=5)
-                                ),
-                                bgcolor=Colors.with_opacity(0.03, Colors.ON_SURFACE_VARIANT),
-                                expanded=True,  # デフォルトで展開
-                            )
-                        ],
-                        data=current_key_path
-                    )
-                else:
-                    text_area = ft.TextField(
-                        label=key,
-                        value=str(value),
-                        multiline=True,
-                        min_lines=3,
-                        max_lines=10,
-                        dense=True,
-                        data={"path": current_key_path, "type": "dict"},
-                        on_change=self.on_form_field_change,
-                        hint_text=t("form.dict_json_hint")
-                    )
-                    control_to_add = ft.Container(
-                        content=ft.Column([
-                            ft.Text(t("form.dict_type"), size=12, color=Colors.ON_SURFACE_VARIANT),
-                            text_area
-                        ]),
-                        data={"path": current_key_path, "type": "dict"}
-                    )
+                header_content = ft.Row(
+                    [
+                        ft.Icon(ft.Icons.SETTINGS_INPUT_COMPONENT),
+                        ft.Text(key, weight=ft.FontWeight.W_500)
+                    ],
+                )
+                clickable_header = ft.Container(
+                    content=header_content,
+                    on_click=toggle_expansion_func,
+                    ink=True,
+                    border_radius=ft.border_radius.all(4),
+                )
+                control_to_add = ft.ExpansionPanelList(
+                    expand_icon_color=Colors.with_opacity(0.5, Colors.ON_SURFACE),
+                    elevation=0,
+                    divider_color=Colors.with_opacity(0.3, Colors.OUTLINE),
+                    controls=[
+                        ft.ExpansionPanel(
+                            header=clickable_header,
+                            content=ft.Container(
+                                content=ft.Column(nested_controls, spacing=8),
+                                padding=ft.padding.only(left=10, top=5, bottom=5)
+                            ),
+                            bgcolor=Colors.with_opacity(0.03, Colors.ON_SURFACE_VARIANT),
+                            expanded=True,  # デフォルトで展開
+                        )
+                    ],
+                    data=current_key_path
+                )
 
             # リスト型の場合
-            elif field_type.startswith("list"):
-                if isinstance(value, list):
-                    list_items_controls = []
-                    for index, item in enumerate(value):
-                        item_prefix = f"{current_key_path}[{index}]"
-                        if isinstance(item, dict):
-                            dict_header = ft.Row([
-                                ft.Text(f"[{index}]", weight=ft.FontWeight.W_500),
-                                ft.IconButton(
-                                    icon=ft.Icons.DELETE_OUTLINE,
-                                    icon_size=16,
-                                    tooltip=t("form.delete_item_tooltip").format(index=index),
-                                    data={"key_path": current_key_path, "index": index},
-                                    on_click=lambda e: self.delete_list_item_in_add_mode(e, e.control.data["key_path"], e.control.data["index"])
-                                )
-                            ])
-                            list_items_controls.append(dict_header)
-                            nested_item_controls = self.build_add_form_controls(item, field_details_map, item_prefix)
-                            list_items_controls.append(
-                                ft.Container(
-                                    content=ft.Column(nested_item_controls, spacing=5),
-                                    padding=ft.padding.only(left=15),
-                                    border=ft.border.all(1, Colors.OUTLINE_VARIANT),
-                                    border_radius=5,
-                                    margin=ft.margin.only(bottom=10)
-                                )
+            elif isinstance(value, list):
+                list_items_controls = []
+                for index, item in enumerate(value):
+                    item_prefix = f"{current_key_path}[{index}]"
+                    if isinstance(item, dict) and item:
+                        dict_header = ft.Row([
+                            ft.Text(f"[{index}]", weight=ft.FontWeight.W_500),
+                            ft.IconButton(
+                                icon=ft.Icons.DELETE_OUTLINE,
+                                icon_size=16,
+                                tooltip=t("form.delete_item_tooltip").format(index=index),
+                                data={"key_path": current_key_path, "index": index},
+                                on_click=lambda e: self.delete_list_item_in_add_mode(e, e.control.data["key_path"], e.control.data["index"])
                             )
-                        else:
-                            item_row = ft.Row([
-                                ft.Text(f"[{index}]"),
-                                ft.TextField(
-                                    value=str(item),
-                                    expand=True,
-                                    dense=True,
-                                    data={"path": item_prefix, "type": "list_item"},
-                                    on_change=self.on_form_field_change
-                                ),
-                                ft.IconButton(
-                                    icon=ft.Icons.DELETE_OUTLINE,
-                                    icon_size=16,
-                                    tooltip=t("form.delete_item_tooltip").format(index=index),
-                                    data={"key_path": current_key_path, "index": index},
-                                    on_click=lambda e: self.delete_list_item_in_add_mode(e, e.control.data["key_path"], e.control.data["index"])
-                                )
-                            ])
-                            list_items_controls.append(item_row)
-
-                    add_item_button = ft.TextButton(
-                        t("form.add_item_button"),
-                        icon=ft.Icons.ADD,
-                        on_click=lambda e, kp=current_key_path: self.add_list_item_in_add_mode(e, kp),
-                        data=current_key_path
-                    )
-
-                    header_content = ft.Row(
-                        [
-                            ft.Icon(ft.Icons.FORMAT_LIST_NUMBERED),
-                            ft.Text(f"{key} [{len(value)} items]", weight=ft.FontWeight.W_500)
-                        ],
-                    )
-                    clickable_header = ft.Container(
-                        content=header_content,
-                        on_click=toggle_expansion_func,
-                        ink=True,
-                        border_radius=ft.border_radius.all(4),
-                    )
-                    control_to_add = ft.ExpansionPanelList(
-                        expand_icon_color=Colors.with_opacity(0.5, Colors.ON_SURFACE),
-                        elevation=0,
-                        divider_color=Colors.with_opacity(0.3, Colors.OUTLINE),
-                        controls=[
-                            ft.ExpansionPanel(
-                                header=clickable_header,
-                                content=ft.Container(
-                                    content=ft.Column(
-                                        list_items_controls + [add_item_button],
-                                        spacing=5
-                                    ),
-                                    padding=ft.padding.only(left=10, top=5, bottom=5)
-                                ),
-                                bgcolor=Colors.with_opacity(0.03, Colors.ON_SURFACE_VARIANT),
-                                expanded=True,  # デフォルトで展開
+                        ])
+                        list_items_controls.append(dict_header)
+                        nested_item_controls = self.build_add_form_controls(item, field_details_map, item_prefix)
+                        list_items_controls.append(
+                            ft.Container(
+                                content=ft.Column(nested_item_controls, spacing=5),
+                                padding=ft.padding.only(left=15),
+                                border=ft.border.all(1, Colors.OUTLINE_VARIANT),
+                                border_radius=5,
+                                margin=ft.margin.only(bottom=10)
                             )
-                        ],
-                        data=current_key_path
-                    )
-                else:
-                    text_area = ft.TextField(
-                        label=key,
-                        value=str(value),
-                        multiline=True,
-                        min_lines=3,
-                        max_lines=10,
-                        dense=True,
-                        data=current_key_path,
-                        on_change=self.on_form_field_change,
-                        hint_text=t("form.list_json_hint")
-                    )
-                    control_to_add = ft.Container(
-                        content=ft.Column([
-                            ft.Text(t("form.list_type"), size=12, color=Colors.ON_SURFACE_VARIANT),
-                            text_area
-                        ]),
-                        data=current_key_path
-                    )
+                        )
+                    else:
+                        item_row = ft.Row([
+                            ft.Text(f"[{index}]"),
+                            self._build_list_item_input(value, index, item_prefix),
+                            ft.IconButton(
+                                icon=ft.Icons.DELETE_OUTLINE,
+                                icon_size=16,
+                                tooltip=t("form.delete_item_tooltip").format(index=index),
+                                data={"key_path": current_key_path, "index": index},
+                                on_click=lambda e: self.delete_list_item_in_add_mode(e, e.control.data["key_path"], e.control.data["index"])
+                            )
+                        ])
+                        list_items_controls.append(item_row)
+
+                add_item_button = ft.TextButton(
+                    t("form.add_item_button"),
+                    icon=ft.Icons.ADD,
+                    on_click=lambda e, kp=current_key_path: self.add_list_item_in_add_mode(e, kp),
+                    data=current_key_path
+                )
+
+                header_content = ft.Row(
+                    [
+                        ft.Icon(ft.Icons.FORMAT_LIST_NUMBERED),
+                        ft.Text(f"{key} [{len(value)} items]", weight=ft.FontWeight.W_500)
+                    ],
+                )
+                clickable_header = ft.Container(
+                    content=header_content,
+                    on_click=toggle_expansion_func,
+                    ink=True,
+                    border_radius=ft.border_radius.all(4),
+                )
+                control_to_add = ft.ExpansionPanelList(
+                    expand_icon_color=Colors.with_opacity(0.5, Colors.ON_SURFACE),
+                    elevation=0,
+                    divider_color=Colors.with_opacity(0.3, Colors.OUTLINE),
+                    controls=[
+                        ft.ExpansionPanel(
+                            header=clickable_header,
+                            content=ft.Container(
+                                content=ft.Column(
+                                    list_items_controls + [add_item_button],
+                                    spacing=5
+                                ),
+                                padding=ft.padding.only(left=10, top=5, bottom=5)
+                            ),
+                            bgcolor=Colors.with_opacity(0.03, Colors.ON_SURFACE_VARIANT),
+                            expanded=True,  # デフォルトで展開
+                        )
+                    ],
+                    data=current_key_path
+                )
 
             # ブール型の場合
             elif field_type == "bool":
@@ -1886,7 +1820,7 @@ class FormManager(EventAwareManager):
                             ft.Radio(value="false", label="False"),
                         ]
                     ),
-                    value="true" if bool(value) else "false",
+                    value=None if value is None else str(value).lower(),
                     data={"path": current_key_path, "type": "bool"},
                     on_change=self.on_form_field_change
                 )
@@ -1897,38 +1831,11 @@ class FormManager(EventAwareManager):
                 ])
                 control_to_add = field_container
 
-            # 数値型の場合
-            elif field_type == "int" or field_type == "float":
-                number_field = ft.TextField(
-                    label=key,
-                    value=str(value),
-                    keyboard_type=ft.KeyboardType.NUMBER,
-                    data={"path": current_key_path, "is_id": is_id_field},
-                    dense=True,
-                    hint_text=t("form.id_field_hint") if is_id_field else None,
-                    on_change=self.on_id_field_change if is_id_field else self.on_form_field_change,
-                    expand=True
-                )
-
-                field_container.content.controls[0] = number_field
-                control_to_add = field_container
-
-            # その他の型(文字列など)の場合
+            # その他の型（文字列、数値、空の辞書など）の場合
             else:
-                text_field = ft.TextField(
-                    label=key,
-                    value=str(value) if value is not None else "",
-                    multiline=isinstance(value, str) and (len(value) > 60 or '\n' in value),
-                    min_lines=1,
-                    max_lines=5 if isinstance(value, str) and (len(value) > 60 or '\n' in value) else 1,
-                    dense=True,
-                    data={"path": current_key_path, "is_id": is_id_field},
-                    hint_text=t("form.id_field_hint") if is_id_field else None,
-                    on_change=self.on_id_field_change if is_id_field else self.on_form_field_change,
-                    expand=True
+                field_container.content.controls[0] = self._build_input(
+                    value, field_type, current_key_path, is_id=is_id_field, label=key, expand=True
                 )
-
-                field_container.content.controls[0] = text_field
                 control_to_add = field_container
 
             if control_to_add:
@@ -1945,7 +1852,12 @@ class FormManager(EventAwareManager):
         Args:
             e: コントロールイベント
         """
-        control = e.control
+        # Fletはイベントごとに別のスレッドで処理するため、古い入力で上書きしないよう1件ずつ処理する
+        with self._input_lock:
+            self._apply_field_change(e.control)
+
+    def _apply_field_change(self, control: ft.Control) -> None:
+        """入力欄の現在の値を edit_buffer に記録する"""
         field_data = control.data
         new_value = control.value
 
@@ -1957,6 +1869,19 @@ class FormManager(EventAwareManager):
             field_type = field_data.get("type")
         elif isinstance(field_data, str): # 古い形式へのフォールバック
             key_path = field_data
+
+        if key_path and field_type == "json":
+            # 書きかけのJSONを文字列として保存しないよう、正しい形になるまでは元の値を保つ
+            try:
+                new_value = json.loads(new_value) if new_value.strip() else None
+                is_valid = new_value is None or isinstance(new_value, (dict, list))
+            except ValueError:
+                is_valid = False
+            control.error_text = None if is_valid else t("error.invalid_format").format(type="JSON")
+            control.update()
+            if not is_valid:
+                self.app_state["edit_buffer"].pop(key_path, None)
+                return
 
         if key_path:
 
@@ -2014,6 +1939,11 @@ class FormManager(EventAwareManager):
         Args:
             e: コントロールイベント
         """
+        with self._input_lock:
+            self._apply_id_change(e)
+
+    def _apply_id_change(self, e: ft.ControlEvent) -> None:
+        """入力欄のIDを確認して edit_buffer に記録する"""
         # 変更を edit_buffer に記録するのみ。実際のデータ更新は save_changes で行う。
         control = e.control
         field_data = control.data
@@ -2113,14 +2043,14 @@ class FormManager(EventAwareManager):
         current_node_id = self.app_state.get("selected_node_id")
         if not current_node_id:
             print("[ERROR] Error: No node selected.")
-            page.show_snack_bar(ft.SnackBar(ft.Text(t("error.no_node_selected")), open=True))
+            page.open(ft.SnackBar(ft.Text(t("error.no_node_selected"))))
             page.update()
             return
 
         node_data = self.app_state["data_map"].get(current_node_id)
         if node_data is None:
             print(f"[ERROR] Error: Node data not found for ID: {current_node_id}")
-            page.show_snack_bar(ft.SnackBar(ft.Text(t("error.node_not_found").format(id=current_node_id)), open=True))
+            page.open(ft.SnackBar(ft.Text(t("error.node_not_found").format(id=current_node_id))))
             page.update()
             return
 
@@ -2130,7 +2060,10 @@ class FormManager(EventAwareManager):
         if id_key and self.app_state.get("raw_data"):
             # raw_data がリストであることを確認
             if isinstance(self.app_state["raw_data"], list):
-                raw_obj_ref = next((item for item in self.app_state["raw_data"] if isinstance(item, dict) and str(item.get(id_key)) == current_node_id), None)
+                # IDが重複していても別のレコードを書き換えないよう、表示中のレコード自体を優先する
+                raw_obj_ref = next((item for item in self.app_state["raw_data"] if item is node_data), None)
+                if raw_obj_ref is None:
+                    raw_obj_ref = next((item for item in self.app_state["raw_data"] if isinstance(item, dict) and str(item.get(id_key)) == current_node_id), None)
             elif isinstance(self.app_state["raw_data"], dict) and str(self.app_state["raw_data"].get(id_key)) == current_node_id:
                 # ルートが辞書の場合(非推奨だが考慮)
                 raw_obj_ref = self.app_state["raw_data"]
@@ -2233,24 +2166,16 @@ class FormManager(EventAwareManager):
         # ID変更があった場合の data_map キー更新処理
         if new_id is not None:
             print(f"  Updating data_map key from '{original_node_id}' to '{new_id}'")
-            # node_data の ID キーの値を最終確認・設定
-            try:
-                final_id_value = self.app_state["edit_buffer"].get(id_key, node_data.get(id_key)) # バッファの値優先
-                if data_manager:
-                    data_manager.set_value_by_path(node_data, id_key, final_id_value)
-                else:
-                    
-                    set_value_by_path(node_data, id_key, final_id_value)
-            except Exception as err:
-                print(f"    [ERROR] Error setting final ID value in node_data for '{new_id}': {err}")
-                update_errors[f"{id_key} (final)"] = str(err)
+            final_id_value = self.app_state["edit_buffer"].get(id_key, node_data.get(id_key)) # バッファの値優先
+            if data_manager and data_manager.rename_nodes({original_node_id: final_id_value}):
+                print(f"    [OK] data_map key updated.")
+            else:
+                update_errors[f"{id_key} (final)"] = f"{original_node_id} -> {new_id}"
 
-            self.app_state["data_map"][new_id] = node_data # 新しいIDでデータを登録
-            if original_node_id in self.app_state["data_map"]:
-                del self.app_state["data_map"][original_node_id] # 古いIDのデータを削除
-            self.app_state["selected_node_id"] = new_id # 選択中のノードIDも更新
-            current_node_id = new_id # 後続処理のために更新
-            print(f"    [OK] data_map key updated.")
+        # 編集で置き換わったデータに、表示用のノードを合わせる
+        if data_manager:
+            data_manager.refresh_view()
+            current_node_id = self.app_state.get("selected_node_id") # 後続処理のために更新
 
         # 変更フラグとバッファをクリア
         self.app_state["edit_buffer"].clear()
@@ -2353,7 +2278,10 @@ class FormManager(EventAwareManager):
         raw_obj_ref = None
         if id_key and self.app_state.get("raw_data"):
             if isinstance(self.app_state["raw_data"], list):
-                raw_obj_ref = next((item for item in self.app_state["raw_data"] if isinstance(item, dict) and str(item.get(id_key)) == current_node_id), None)
+                # IDが重複していても別のレコードを書き換えないよう、表示中のレコード自体を優先する
+                raw_obj_ref = next((item for item in self.app_state["raw_data"] if item is node_data), None)
+                if raw_obj_ref is None:
+                    raw_obj_ref = next((item for item in self.app_state["raw_data"] if isinstance(item, dict) and str(item.get(id_key)) == current_node_id), None)
             elif isinstance(self.app_state["raw_data"], dict) and str(self.app_state["raw_data"].get(id_key)) == current_node_id:
                 raw_obj_ref = self.app_state["raw_data"]
                 
@@ -2432,21 +2360,15 @@ class FormManager(EventAwareManager):
         # ID変更があった場合の data_map キー更新処理
         if new_id is not None:
             print(f"  Updating data_map key from '{original_node_id}' to '{new_id}'")
-            try:
-                final_id_value = self.app_state["edit_buffer"].get(id_key, node_data.get(id_key))
-                if data_manager:
-                    data_manager.set_value_by_path(node_data, id_key, final_id_value)
-                else:
-                    set_value_by_path(node_data, id_key, final_id_value)
-            except Exception as err:
-                print(f"    [ERROR] Error setting final ID value in node_data for '{new_id}': {err}")
-                update_errors[f"{id_key} (final)"] = str(err)
-                
-            self.app_state["data_map"][new_id] = node_data
-            if original_node_id in self.app_state["data_map"]:
-                del self.app_state["data_map"][original_node_id]
-            self.app_state["selected_node_id"] = new_id
-            print(f"    [OK] data_map key updated.")
+            final_id_value = self.app_state["edit_buffer"].get(id_key, node_data.get(id_key))
+            if data_manager and data_manager.rename_nodes({original_node_id: final_id_value}):
+                print(f"    [OK] data_map key updated.")
+            else:
+                update_errors[f"{id_key} (final)"] = f"{original_node_id} -> {new_id}"
+
+        # 編集で置き換わったデータに、表示用のノードを合わせる
+        if data_manager:
+            data_manager.refresh_view()
             
         # 変更フラグとバッファをクリア
         self.app_state["edit_buffer"].clear()
@@ -2546,7 +2468,7 @@ class FormManager(EventAwareManager):
             # 取得したものがリストであることを確認
             if not isinstance(target_list, list):
                 print(f"[ERROR] Error adding list item: Target is not a list at {key_path}.")
-                page.show_snack_bar(ft.SnackBar(ft.Text(t("error.not_list").format(path=key_path)), open=True))
+                page.open(ft.SnackBar(ft.Text(t("error.not_list").format(path=key_path))))
                 page.update()
                 return
 
@@ -2569,7 +2491,7 @@ class FormManager(EventAwareManager):
                         elif isinstance(value, str):
                             # 文字列は空にリセット
                             new_item[key] = ""
-                        elif isinstance(value, (int, float)):
+                        elif isinstance(value, (int, float)) and not isinstance(value, bool):
                             # 数値は0にリセット
                             new_item[key] = 0 if isinstance(value, int) else 0.0
                         elif isinstance(value, bool):
@@ -2839,7 +2761,7 @@ class FormManager(EventAwareManager):
                     for key, value in template_item.items():
                         if isinstance(value, str):
                             new_item[key] = ""
-                        elif isinstance(value, int):
+                        elif isinstance(value, int) and not isinstance(value, bool):
                             new_item[key] = 0
                         elif isinstance(value, float):
                             new_item[key] = 0.0
@@ -2859,7 +2781,7 @@ class FormManager(EventAwareManager):
                 else:
                     # 単純型の場合
                     default_value = ""
-                    if isinstance(template_item, int):
+                    if isinstance(template_item, int) and not isinstance(template_item, bool):
                         default_value = 0
                     elif isinstance(template_item, float):
                         default_value = 0.0
@@ -2949,7 +2871,7 @@ class FormManager(EventAwareManager):
                                 idx = int(idx_str)
                                 if idx > index:
                                     # 新しいキーパスを作成
-                                    remaining = buffer_key[end_idx:]
+                                    remaining = buffer_key[end_idx + 1:]
                                     new_key = f"{key_path}[{idx-1}]{remaining}"
                                     self.app_state["edit_buffer"][new_key] = self.app_state["edit_buffer"][buffer_key]
                                     del self.app_state["edit_buffer"][buffer_key]
@@ -3019,11 +2941,14 @@ class FormManager(EventAwareManager):
 
         try:
             # IDフィールドの確認
-            id_key = self.app_state["analysis_results"]["heuristic_suggestions"].get("identifier", "id")
+            # IDを持たないデータではNoneになり、ID項目を付け足さない
+            id_key = self.app_state["analysis_results"]["heuristic_suggestions"].get("identifier")
 
             # edit_bufferからIDを取得
             node_id = None
-            if id_key in self.app_state["edit_buffer"]:
+            if id_key is None:
+                pass
+            elif id_key in self.app_state["edit_buffer"]:
                 node_id = self.app_state["edit_buffer"][id_key]
 
                 # ID値の妥当性チェック
@@ -3095,8 +3020,7 @@ class FormManager(EventAwareManager):
                 print(f"  Auto-generated ID set in edit_buffer: id = {node_id}")
 
             # 新しいノードオブジェクトを作成
-            node_id_str = str(node_id)
-            new_node = {id_key: node_id}
+            new_node = {id_key: node_id} if id_key else {}
 
             # edit_bufferから値を取得して新しいノードに設定
             # 改良版: 階層レベルを考慮しつつ入力順序を優先するソート基準
@@ -3147,17 +3071,8 @@ class FormManager(EventAwareManager):
                     print(f"  [WARNING] Error setting value for {key_path}: {err}")
 
             # 新しいノードをデータモデルに追加
-            self.app_state["data_map"][node_id_str] = new_node
-
-            # raw_dataにも追加
-            if isinstance(self.app_state["raw_data"], list):
-                self.app_state["raw_data"].append(new_node)
-                print("  Added node to raw_data")
-
-            # ルートノードとして追加
-            if "root_ids" in self.app_state:
-                self.app_state["root_ids"].append(node_id_str)
-                print("  Added node to root_ids")
+            node_id_str = data_manager.add_root_record(new_node)
+            print("  Added node to raw_data")
 
             # UIマネージャーを使ってUIを更新
             ui_manager = self.app_state.get("ui_manager")

@@ -172,9 +172,20 @@ class UIManager(EventAwareManager):
         label_value = None
         
         # 仮想IDの場合の特別処理
-        if id_key == "virtual_id" or node_id.startswith("item_"):
+        if id_key == "virtual_id":
             # フラット構造データの場合は構造ベースで有用な情報を抽出
             if isinstance(node_data, dict):
+                # IDのあるレコードは、一覧表示と同じ形にする。ラベルの項目が空なら別の項目で代える
+                suggestions = self.app_state["analysis_results"]["heuristic_suggestions"]
+                record_id = node_data.get(suggestions.get("identifier"))
+                if record_id and isinstance(record_id, (str, int)):
+                    others = {key: value for key, value in node_data.items() if key != suggestions["identifier"]}
+                    record_label = others.get(suggestions.get("label"))
+                    if record_label in (None, ""):
+                        record_label = (self._find_representative_field(others) or (None, None))[1]
+                    if record_label not in (None, "") and isinstance(record_label, (str, int, float, bool)):
+                        return f"{record_id}: {record_label}"
+
                 # 構造ベースで代表的なフィールドを見つける
                 representative_field = self._find_representative_field(node_data)
                 if representative_field:
@@ -185,7 +196,8 @@ class UIManager(EventAwareManager):
                 return f"JSON Object ({len(node_data)} fields)"
         
         # 内部要素（ドット区切りIDまたは配列インデックス）の場合の処理
-        if ("." in node_id and not node_id.startswith("item_")) or "[" in node_id:
+        is_record = isinstance(node_data, dict) and str(node_data.get(id_key)) == node_id
+        if not is_record and ("." in node_id or "[" in node_id):
             if "[" in node_id and "]" in node_id:
                 # 配列インデックス表記の場合 "item_0.products[0]"
                 bracket_start = node_id.rfind("[")
@@ -237,7 +249,7 @@ class UIManager(EventAwareManager):
                 except (KeyError, TypeError):
                     label_value = None
 
-        if label_value is not None and isinstance(label_value, (str, int, float, bool)):
+        if label_value not in (None, "") and isinstance(label_value, (str, int, float, bool)):
              label = str(label_value)
              if id_key and id_key != label_key and '.' not in label_key and '[]' not in label_key and id_key in node_data:
                  label = f"{node_id}: {label}"
@@ -477,13 +489,14 @@ class UIManager(EventAwareManager):
             e.page.snack_bar.open = True
             e.page.update()
     
-    def build_list_tiles(self, node_ids: List[str], depth: int = 0) -> List[ft.Control]:
+    def build_list_tiles(self, node_ids: List[str], depth: int = 0, inner_depth: int = 0) -> List[ft.Control]:
         """
         指定されたノードIDのリストからListTileのリストを再帰的に構築する
         
         Args:
             node_ids: ノードIDのリスト
             depth: 現在の階層の深さ
+            inner_depth: レコードの内部要素をたどっている段数
             
         Returns:
             構築されたコントロールのリスト
@@ -537,29 +550,24 @@ class UIManager(EventAwareManager):
             # フラット構造の場合は、内部のオブジェクトや配列も子として扱う（適切な粒度で）
             internal_children = []
             if not children_ids:
-                # 現在の階層深度を計算
-                current_depth = node_id.count('.') + node_id.count('[')
-                
                 if isinstance(node_data, dict):
                     # 辞書の場合: 意味のある内部要素のみを子として追加
                     for key, value in node_data.items():
                         if isinstance(value, (dict, list)) and value:
-                            if self._should_expand_as_child(key, value, current_depth):
-                                child_id = f"{node_id}.{key}"
+                            if self._should_expand_as_child(key, value, inner_depth):
+                                child_id = self._get_inner_node_id(f"{node_id}.{key}")
                                 internal_children.append(child_id)
-                                # data_mapに一時的に追加（表示用）
-                                if child_id not in self.app_state["data_map"]:
-                                    self.app_state["data_map"][child_id] = value
+                                # data_mapに一時的に追加（表示用）。編集後の値を指すよう毎回設定する
+                                self.app_state["data_map"][child_id] = value
                 elif isinstance(node_data, list):
                     # 配列の場合: 意味のある要素のみを子として追加
                     for i, item in enumerate(node_data):
                         if isinstance(item, (dict, list)) and item:
-                            if self._should_expand_as_child(f"[{i}]", item, current_depth):
-                                child_id = f"{node_id}[{i}]"  # 配列インデックス表記
+                            if self._should_expand_as_child(f"[{i}]", item, inner_depth):
+                                child_id = self._get_inner_node_id(f"{node_id}[{i}]")  # 配列インデックス表記
                                 internal_children.append(child_id)
-                                # data_mapに一時的に追加（表示用）
-                                if child_id not in self.app_state["data_map"]:
-                                    self.app_state["data_map"][child_id] = item
+                                # data_mapに一時的に追加（表示用）。編集後の値を指すよう毎回設定する
+                                self.app_state["data_map"][child_id] = item
             
             # 実際の子IDリストを更新
             all_children = children_ids + internal_children
@@ -628,7 +636,7 @@ class UIManager(EventAwareManager):
 
             # 子要素が存在する場合は再帰的に処理
             if has_children:
-                child_tiles = self.build_list_tiles(all_children, depth + 1)
+                child_tiles = self.build_list_tiles(all_children, depth + 1, inner_depth + 1 if internal_children else 0)
                 tiles.extend(child_tiles)
 
         # 最後のドロップターゲットを追加
@@ -644,6 +652,18 @@ class UIManager(EventAwareManager):
 
         return tiles
     
+    def _get_inner_node_id(self, node_id: str) -> str:
+        """
+        レコードの内部要素に付ける表示用のIDを返す
+
+        "a.b"のようなIDを持つ別のレコードがあれば、それを上書きしないよう末尾に"_"を付ける。
+        """
+        id_key = self.app_state.get("id_key")
+        data_map = self.app_state["data_map"]
+        while isinstance(data_map.get(node_id), dict) and str(data_map[node_id].get(id_key)) == node_id:
+            node_id += "_"
+        return node_id
+
     def _should_expand_as_child(self, key: str, value, current_depth: int) -> bool:
         """
         指定されたkey-valueペアを子ノードとして展開すべきかどうかを判断する
@@ -959,40 +979,6 @@ class UIManager(EventAwareManager):
             return
 
         try:
-            # 解析結果から必要な情報を取得
-            analysis = self.app_state["analysis_results"]
-            raw_data = self.app_state["raw_data"]
-
-            id_key = analysis["heuristic_suggestions"].get("identifier")
-            children_key = analysis["heuristic_suggestions"].get("children_link")
-            depth_key = next((f["name"] for f in analysis["field_details"] if f["name"].endswith("depth")), None)
-            label_key = analysis["heuristic_suggestions"].get("label")
-
-            # app_stateのキー情報を更新（DataManagerが実行済みの場合は不要）
-            self.app_state["id_key"] = id_key
-            self.app_state["children_key"] = children_key
-            self.app_state["depth_key"] = depth_key
-            self.app_state["label_key"] = label_key
-
-
-            # IDキーのチェック（データマップが構築されている場合は継続）
-            if not id_key:
-                logger.warning("No identifier key found, but checking if data_map is available...")
-                
-                # データマップが既に構築されている場合は平坦構造として処理
-                if self.app_state.get("data_map") and len(self.app_state["data_map"]) > 0:
-                    logger.info("Data map available - proceeding with flat structure visualization")
-                    # 仮想IDキーを設定して処理を続行
-                    id_key = "virtual_id"
-                    self.app_state["id_key"] = id_key
-                else:
-                    logger.error("Cannot build tree: No data available.")
-                    tree_view = self.ui_controls.get("tree_view")
-                    if tree_view:
-                        tree_view.controls = [ft.Text(t("error.no_data"))]
-                        tree_view.update()
-                    return
-
             # データマップとツリーが既に構築されているか確認
             if not self.app_state.get("data_map") or not self.app_state.get("root_ids"):
                 logger.error("data_map or root_ids not found. Building data map...")
@@ -1802,6 +1788,7 @@ class UIManager(EventAwareManager):
                     return False
                 elif errors:
                     logger.warning(f"Edit buffer applied with warnings: {errors}")
+                self.update_tree_view()
             
             data_manager = self.app_state.get("data_manager")
             if data_manager:

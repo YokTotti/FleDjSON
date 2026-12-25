@@ -247,41 +247,10 @@ class DragDropManager:
         """app_stateのツリー構造に基づいてraw_dataを並び替える"""
         print("[UPDATE] Reordering raw_data based on tree structure...")
         
-        # DataManagerが利用可能ならそちらに処理を委譲
         if self.data_manager:
             self.data_manager.reorder_raw_data()
-            return
-            
-        # DataManagerが利用できない場合の内部実装
-        id_key = self.app_state.get("id_key")
-        if not id_key:
-            print("[ERROR] Cannot reorder raw_data: ID key not found.")
-            return
-
-        ordered_node_ids = self.get_ordered_node_ids(self.app_state["root_ids"])
-
-        raw_data_map = {str(item.get(id_key)): item for item in self.app_state["raw_data"] 
-                       if isinstance(item, dict) and id_key in item}
-
-        new_raw_data = []
-        missing_ids = []
-        for node_id in ordered_node_ids:
-            if node_id in raw_data_map:
-                new_raw_data.append(raw_data_map[node_id])
-            else:
-                missing_ids.append(node_id)
-                print(f"[WARNING] Node ID {node_id} found in tree structure but missing in raw_data_map during reorder.")
-
-        original_ids = set(raw_data_map.keys())
-        ordered_set = set(ordered_node_ids)
-        orphaned_ids = original_ids - ordered_set
-        if orphaned_ids:
-            print(f"[WARNING] Found orphaned nodes in raw_data not present in the final tree structure: {orphaned_ids}")
-
-        self.app_state["raw_data"] = new_raw_data
-        print(f"[OK] raw_data reordered. New length: {len(self.app_state['raw_data'])}")
-        if missing_ids:
-            print(f"[QUESTION] Missing IDs during reorder: {missing_ids}")
+        else:
+            print("[ERROR] Cannot reorder raw_data: DataManager not available.")
     
     def on_node_drop(self, e: ft.ControlEvent):
         """
@@ -313,8 +282,8 @@ class DragDropManager:
                     print("[WARNING] 全ての通知方法が失敗しました")
             return
 
-        # 子孫への親ドロップを防止（循環参照になるため）
-        if target_type == "parent" and self.is_ancestor(dragged_node_id, target_id):
+        # 子孫へのドロップを防止（循環参照になるため）
+        if target_id is not None and self.is_ancestor(dragged_node_id, target_id):
             print(f"[ERROR] Cannot drop node {dragged_node_id} onto its descendant {target_id}.")
             try:
                 from notification_system import NotificationSystem
@@ -333,6 +302,25 @@ class DragDropManager:
         original_parent_id, original_index = self.find_node_parent_and_index(dragged_node_id)
         if original_index is None:
             print(f"[ERROR] Could not find original position for node {dragged_node_id}.")
+            return
+
+        # 入れ子のJSONでは、元データの中で直接移動する
+        nested_view = self.data_manager is not None and self.data_manager.is_nested_view()
+        if nested_view:
+            movable = self.data_manager.move_nested_node(dragged_node_id, target_type, target_id)
+        else:
+            # ツリーのノードではない内部要素の前後や下には移動できない
+            movable = target_id is None or self.find_node_parent_and_index(target_id)[1] is not None
+        if not movable:
+            print(f"[ERROR] Cannot move node {dragged_node_id} to {target_info}.")
+            self.on_drag_hover(e, False, is_node=(target_type == "parent"))
+            from notification_system import NotificationSystem
+            NotificationSystem(e.page).show_save_error(t("error.cannot_move_here"))
+            return
+        if nested_view:
+            if self.ui_manager:
+                self.ui_manager.update_tree_view()
+            self.on_drag_hover(e, False, is_node=(target_type == "parent"))
             return
 
         # 元の親から削除
@@ -630,185 +618,12 @@ class DragDropManager:
         # グループ化結果を返す
         return groups
 
-    def rename_node_id(self, old_id: Union[str, int], new_id: Union[str, int]) -> bool:
-        """
-        ノードのIDを変更し、関連するすべてのデータ構造を更新する
-        
-        Args:
-            old_id: 変更前のノードID (文字列または数値)
-            new_id: 変更後のノードID (文字列または数値)
-            
-        Returns:
-            bool: 変更が成功したかどうか
-        """
-        # 文字列型に統一して比較
-        old_id_str = str(old_id)
-        new_id_str = str(new_id)
-        
-        # 不要な更新を避ける
-        if old_id_str == new_id_str:
-            print(f"  [INFO] IDが同一のため更新をスキップ: {old_id} == {new_id}")
-            return True
-        
-        # 新しいIDが既に存在する場合は競合エラー
-        if new_id_str in self.app_state["data_map"] or new_id in self.app_state["data_map"]:
-            print(f"[WARNING] ID競合エラー: {new_id} は既に存在しています")
-            return False
-        
-        try:
-            # 1. data_mapのエントリを更新
-            # 数値型と文字列型の両方をチェック
-            if old_id in self.app_state["data_map"]:
-                node_data = self.app_state["data_map"].pop(old_id)
-            elif old_id_str in self.app_state["data_map"]:
-                node_data = self.app_state["data_map"].pop(old_id_str)
-            else:
-                print(f"  [WARNING] data_map内にノード {old_id} が見つかりません")
-                return False
-            
-            # 新しいIDを追加
-            self.app_state["data_map"][new_id] = node_data
-            print(f"  [OK] data_mapのエントリを更新: {old_id} → {new_id}")
-                
-            # IDフィールド自体も更新（id_keyが指定されている場合）
-            id_key = self.app_state.get("id_key")
-            if id_key and id_key in node_data:
-                # IDの型を保持する必要があるか判断
-                original_type = type(node_data[id_key])
-                
-                # 新しいIDの型変換（元の型に合わせる）
-                converted_new_id = new_id
-                if original_type == int and not isinstance(new_id, int):
-                    try:
-                        converted_new_id = int(new_id)
-                        print(f"  [INFO] 整数型に変換: {new_id} → {converted_new_id}")
-                    except (ValueError, TypeError):
-                        print(f"  [WARNING] 整数型への変換に失敗: {new_id}")
-                elif original_type == str and not isinstance(new_id, str):
-                    converted_new_id = str(new_id)
-                    print(f"  [INFO] 文字列型に変換: {new_id} → {converted_new_id}")
-                    
-                # 内部データのIDも更新
-                node_data[id_key] = converted_new_id
-                print(f"  [OK] ノードデータのIDフィールドを更新: {id_key}={converted_new_id}")
-            
-            # 2. children_mapの更新（親としての参照）
-            if old_id in self.app_state["children_map"]:
-                children = self.app_state["children_map"].pop(old_id)
-                self.app_state["children_map"][new_id] = children
-                print(f"  [OK] children_mapエントリを更新: {old_id} → {new_id}")
-            elif old_id_str in self.app_state["children_map"]:
-                children = self.app_state["children_map"].pop(old_id_str)
-                self.app_state["children_map"][new_id] = children
-                print(f"  [OK] children_mapエントリを更新: {old_id_str} → {new_id}")
-            
-            # 3. 全ての親ノードのchildren_map内での参照を更新
-            for parent_id, children in self.app_state["children_map"].items():
-                # 数値型と文字列型の両方をチェック
-                for check_id in [old_id, old_id_str]:
-                    if check_id in children:
-                        index = children.index(check_id)
-                        children[index] = new_id
-                        print(f"  [OK] 親ノード {parent_id} の子リスト内の参照を更新")
-            
-            # 4. root_idsの更新
-            # 数値型と文字列型の両方をチェック
-            for check_id in [old_id, old_id_str]:
-                if check_id in self.app_state["root_ids"]:
-                    index = self.app_state["root_ids"].index(check_id)
-                    self.app_state["root_ids"][index] = new_id
-                    print(f"  [OK] root_ids内の参照を更新: {check_id} → {new_id}")
-            
-            # 5. raw_dataの更新
-            id_key = self.app_state.get("id_key")
-            updated_raw = False
-            if id_key and isinstance(self.app_state.get("raw_data"), list):
-                for item in self.app_state["raw_data"]:
-                    if isinstance(item, dict) and id_key in item:
-                        item_id = item.get(id_key)
-                        # 文字列化して比較
-                        if str(item_id) == old_id_str:
-                            # IDの型を保持
-                            if isinstance(item_id, int) and not isinstance(new_id, int):
-                                try:
-                                    item[id_key] = int(new_id)
-                                except (ValueError, TypeError):
-                                    item[id_key] = new_id
-                            else:
-                                item[id_key] = new_id
-                            updated_raw = True
-                            print(f"  [OK] raw_data内のノードID {old_id} を {new_id} に更新")
-                
-                # raw_data内の更新が見つからない場合の警告
-                if not updated_raw:
-                    print(f"  [WARNING] raw_data内に更新対象のノードが見つかりませんでした: {old_id}")
-            
-            # 6. children_keyがある場合、全raw_dataのchildren参照を更新
-            children_key = self.app_state.get("children_key")
-            if children_key and isinstance(self.app_state.get("raw_data"), list):
-                for item in self.app_state["raw_data"]:
-                    if isinstance(item, dict) and children_key in item and isinstance(item[children_key], list):
-                        children_list = item[children_key]
-                        # 数値型IDと文字列型IDの両方をチェック
-                        for check_id in [old_id, old_id_str]:
-                            if check_id in children_list:
-                                index = children_list.index(check_id)
-                                # 子リスト内のIDの型を保持
-                                if isinstance(children_list[index], int) and not isinstance(new_id, int):
-                                    try:
-                                        children_list[index] = int(new_id)
-                                    except (ValueError, TypeError):
-                                        children_list[index] = new_id
-                                else:
-                                    children_list[index] = new_id
-                                print(f"  [OK] raw_data内の子リスト参照を更新: {check_id} → {new_id}")
-            
-            # 7. 現在選択中のノードIDも更新
-            if self.app_state.get("selected_node_id") in [old_id, old_id_str]:
-                self.app_state["selected_node_id"] = new_id
-                print(f"  [OK] 選択中ノードIDを更新: {old_id} → {new_id}")
-            
-            print(f"[UPDATE] ノードID変更完了: {old_id} → {new_id}")
-            return True
-            
-        except Exception as e:
-            print(f"[ERROR] ノードID変更中にエラーが発生: {e}")
-            import traceback
-            print(traceback.format_exc())
-            return False
-
-    def update_child_node_prefixes(self, old_parent_id: Union[str, int], new_parent_id: Union[str, int]) -> int:
-        """親ノードが変更された際に、子ノードのIDプレフィックスを更新する"""
-        updated_count = 0
-        old_prefix, _ = self.parse_node_id(old_parent_id)
-        new_prefix, _ = self.parse_node_id(new_parent_id)
-        
-        if old_prefix == new_prefix:
-            return 0  # プレフィックスが同じ場合は更新不要
-        
-        # 子ノードを取得
-        children = self.app_state["children_map"].get(str(old_parent_id), [])
-        
-        for child_id in children:
-            child_prefix, child_number = self.parse_node_id(child_id)
-            if child_prefix == old_prefix and child_number is not None:
-                # 新しいプレフィックスでIDを生成
-                new_child_id = f"{new_prefix}{child_number}"
-                if self.rename_node_id(child_id, new_child_id):
-                    updated_count += 1
-                    # 再帰的に孫ノードも更新
-                    updated_count += self.update_child_node_prefixes(child_id, new_child_id)
-        
-        return updated_count
-
     def realign_sibling_ids(self, parent_id: Optional[Union[str, int]] = None) -> int:
         """
         兄弟ノード（同じ親を持つノード）のIDを自動的に振り直す
         
         同じプレフィックスを持つノードのグループごとに、表示順に沿って連番を振り直します。
-        二段階処理で安全に実行し、IDの衝突を回避します:
-        1. まず一時的なIDに変換
-        2. 次に昇順に連番を振って最終的なIDに変換
+        グループ内のIDは一度に置き換え、グループ外のノードとIDが重なる場合は振り直しません。
         
         Args:
             parent_id: 親ノードのID (Noneの場合はルートノードを処理)
@@ -843,51 +658,13 @@ class DragDropManager:
                     continue
                     
                 
-                # 第1段階: 一時IDに変換してID衝突を回避
-                temp_ids = {}  # 元ID → 一時ID のマッピング
-                for i, node_id in enumerate(node_ids):
-                    temp_id = f"__temp_{prefix}_{i}"
-                    temp_ids[node_id] = temp_id
-                    print(f"    [UPDATE] 一時ID変換を試行: {node_id} → {temp_id}")
-                    
-                    if self.rename_node_id(node_id, temp_id):
-                        print(f"    [OK] 一時ID変換成功: {node_id} → {temp_id}")
-                    else:
-                        print(f"    [ERROR] 一時ID変換失敗: {node_id} → {temp_id}")
+                # 表示順通りに1から始まる連番を振る
+                new_ids = {node_id: f"{prefix}{i + 1}" for i, node_id in enumerate(node_ids)}
                 
-                # 第2段階: インクリメントで最終IDに変換（表示順に連番振り）
-                print(f"    [UPDATE] 最終ID変換開始 - {len(node_ids)}個のノード")
-                
-                # 表示順通りに連番を振る（1から始まる昇順）
-                for i, orig_id in enumerate(node_ids):
-                    temp_id = temp_ids[orig_id]
-                    
-                    # 数値のみでの連番を振るかどうかを判断
-                    number_only = prefix == "" and all(isinstance(id, (int, str)) and (isinstance(id, int) or str(id).isdigit()) for id in node_ids)
-                    
-                    if number_only:
-                        # 数値のみのIDの場合は整数型で振り直す
-                        new_id = i + 1  # 数値型のID
-                        print(f"    [INFO] 数値型IDを使用します: {i + 1}")
-                    else:
-                        # プレフィックス+数値の場合は文字列で連結
-                        new_id = f"{prefix}{i + 1}"  # 文字列型のID
-                    
-                    print(f"    [UPDATE] 最終ID変換を試行: {temp_id} → {new_id} (元のID: {orig_id})")
-                    
-                    if self.rename_node_id(temp_id, new_id):
-                        updated_count += 1
-                        print(f"    [OK] 最終ID変換成功: {temp_id} → {new_id}")
-                        
-                        # 子ノードの接頭辞も更新（必要な場合）
-                        if str(orig_id) != str(new_id):
-                            print(f"    [UPDATE] 子ノードの接頭辞更新を試行: {orig_id} → {new_id}")
-                            child_updates = self.update_child_node_prefixes(orig_id, new_id)
-                            if child_updates > 0:
-                                print(f"    [OK] 子孫ノード {child_updates}個の接頭辞を更新しました")
-                                updated_count += child_updates
-                    else:
-                        print(f"    [ERROR] 最終ID変換失敗: {temp_id} → {new_id}")
+                if self.data_manager and self.data_manager.rename_nodes(new_ids):
+                    updated_count += sum(1 for old_id, new_id in new_ids.items() if old_id != new_id)
+                else:
+                    print(f"  [WARNING] 他のノードとIDが重なるため、振り直しをスキップします: {new_ids}")
             
             print(f"[UPDATE] ID自動整列完了: {updated_count}個のノードを更新")
             return updated_count

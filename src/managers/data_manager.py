@@ -7,12 +7,12 @@ FleDjSONのJSONデータ管理を担当する
 """
 import flet as ft
 from flet import Colors
-from typing import Optional, Any, Dict, List, Union, Tuple, Callable, Set
+from typing import Optional, Any, Dict, List, Set, Union, Tuple, Callable
 import json
 import os
-import uuid
 import copy
 import gc
+import math
 import time
 from datetime import datetime
 import re
@@ -30,9 +30,6 @@ from logging_config import get_logger
 
 # 翻訳システムをインポート
 from translation import t
-
-# JSON平坦化モジュールをインポート
-from flatten_json import try_flatten_json
 
 # ロガーの取得
 logger = get_logger(__name__)
@@ -64,8 +61,6 @@ class DataManager:
         self.ui_controls = ui_controls
         self.page = page or app_state.get("page")
         
-        # パス解決用の正規表現
-        self.key_path_regex = re.compile(r'\.|\[(\d+)\]')
         
         # 最適化のためのコンポーネント
         self.cache_manager = CachedDataManager(cache_size=500)
@@ -77,6 +72,9 @@ class DataManager:
         self._loading_canceled = False
         self._loading_task_id = None
         
+        # IDで参照し合うレコードの配列ではなく、入れ子のJSONとして表示しているか
+        self._nested_view = False
+
         # イベント通知のためのコールバック
         self._on_data_loaded_callback = None
         self._on_data_updated_callback = None
@@ -401,6 +399,7 @@ class DataManager:
             self.app_state["raw_data"] = data
             self.app_state["current_file"] = file_path
             self.app_state["selected_node_id"] = None
+            self.app_state["node_deleted_since_last_save"] = False
             
             # 右ペインの状態をリセット（FormManagerを使用）
             form_manager = self.app_state.get("form_manager")
@@ -552,18 +551,17 @@ class DataManager:
         try:
             logger.info(f"Saving to JSON file: {file_path}")
             
-            if not self.app_state.get("raw_data"):
+            if self.app_state.get("raw_data") is None:
                 logger.error("No data to save.")
                 return False
-            
-            # 保存前に現在のツリー構造に基づいてデータを並べ替え
-            self.reorder_raw_data()
             
             # 保存前に空のテンプレートアイテムを削除
             clean_data = self.remove_template_items(self.app_state["raw_data"])
             
+            # 変換に失敗したときに既存のファイルを壊さないよう、開く前に文字列にする
+            text = json.dumps(clean_data, ensure_ascii=False, indent=2)
             with open(file_path, 'w', encoding='utf-8') as f:
-                json.dump(clean_data, f, ensure_ascii=False, indent=2)
+                f.write(text)
             
             self.app_state["current_file"] = file_path
             
@@ -642,30 +640,27 @@ class DataManager:
 
         try:
             analysis = self.app_state["analysis_results"]
-            raw_data = self.app_state["raw_data"]
-            
-            # 単一オブジェクトの場合はリストに変換
-            if isinstance(raw_data, dict):
-                raw_data = [raw_data]
-                self.app_state["raw_data"] = raw_data
-                logger.debug("単一オブジェクトをリスト形式に変換してdata_mapを構築します")
+            records = self._records()
 
             id_key = analysis["heuristic_suggestions"].get("identifier")
             children_key = analysis["heuristic_suggestions"].get("children_link")
-            depth_key = next((f["name"] for f in analysis["field_details"] if f["name"].endswith("depth")), None)
             label_key = analysis["heuristic_suggestions"].get("label")
 
             # キー情報をapp_stateに保存
             self.app_state["id_key"] = id_key
             self.app_state["children_key"] = children_key
-            self.app_state["depth_key"] = depth_key
+            self.app_state["depth_key"] = None
             self.app_state["label_key"] = label_key
 
 
-            # IDキーが見つからない場合の処理（単一オブジェクトや非階層データ用）
-            if not id_key:
-                logger.warning("ID key not found. Building flat structure for non-hierarchical data...")
-                return self._build_flat_data_structure(raw_data)
+            # IDで参照し合う一覧として表せないデータは、入れ子のまま表示する
+            self._nested_view = not self._is_linked_records(records, id_key, children_key)
+            if self._nested_view:
+                logger.info("Building nested view because records are not linked by ID.")
+                self._build_nested_view()
+                self._update_analysis_result_display(analysis)
+                self._set_loading_state(False)
+                return True
 
             # データマップとルートIDsをクリア
             self.app_state["data_map"] = {}
@@ -674,10 +669,11 @@ class DataManager:
             all_child_ids = set()
 
             # データマップを構築
-            for item in raw_data:
+            for item in records:
                 if isinstance(item, dict) and id_key in item:
                     item_id = str(item[id_key])
-                    self.app_state["data_map"][item_id] = item.copy()  # itemのコピーをdata_mapに格納
+                    # コピーせずに元データを参照し、編集がそのまま保存対象に反映されるようにする
+                    self.app_state["data_map"][item_id] = item
 
                     # children_map の構築
                     if children_key and children_key in item and isinstance(item[children_key], list):
@@ -687,46 +683,13 @@ class DataManager:
                 else:
                     logger.warning(f"Skipping item due to missing ID key ('{id_key}') or not a dict: {item}")
 
-            # ルートノードの特定
-            min_depth = float('inf')
-            potential_roots_by_depth = []
-            
-            # 深さキーが存在する場合は、最小深さのノードをルートとする
-            if depth_key:
-                for item_id, item_data in self.app_state["data_map"].items():
-                    if depth_key in item_data:
-                        try:
-                            depth = int(item_data[depth_key])
-                            if depth < min_depth:
-                                min_depth = depth
-                                potential_roots_by_depth = [item_id]
-                            elif depth == min_depth:
-                                potential_roots_by_depth.append(item_id)
-                        except (ValueError, TypeError):
-                            pass
-
-            if potential_roots_by_depth:
-                self.app_state["root_ids"] = potential_roots_by_depth
-                logger.debug(f"Found {len(self.app_state['root_ids'])} root nodes based on minimum depth ({min_depth}).")
-            elif children_key:
-                # 子供でないノードをルートとする
-                all_ids = set(self.app_state["data_map"].keys())
-                self.app_state["root_ids"] = list(all_ids - all_child_ids)
-                logger.debug(f"Found {len(self.app_state['root_ids'])} root nodes based on children link (not being a child).")
-            else:
-                # 階層構造が特定できない場合は全ノードをルートとする
-                self.app_state["root_ids"] = list(self.app_state["data_map"].keys())
-                logger.warning(f"Could not determine hierarchy reliably. Displaying all nodes as roots.")
-
-            # 全てのノードが表示されるようにする
-            if children_key:
-                all_ids = set(self.app_state["data_map"].keys())
-                missing_root_ids = all_ids - all_child_ids - set(self.app_state["root_ids"])
-                if missing_root_ids:
-                    self.app_state["root_ids"].extend(list(missing_root_ids))
+            # どのノードの子でもないノードをルートとし、すべてのノードをツリーに表示する
+            self.app_state["root_ids"] = [node_id for node_id in self.app_state["data_map"] if node_id not in all_child_ids]
+            self._cut_cycles()
+            self.app_state["depth_key"] = self._find_depth_key(analysis["field_details"])
 
             # 元のデータ順を保持するようにソート
-            original_order_map = {str(item.get(id_key)): index for index, item in enumerate(raw_data) if isinstance(item, dict) and id_key in item}
+            original_order_map = {str(item.get(id_key)): index for index, item in enumerate(records) if isinstance(item, dict) and id_key in item}
             self.app_state["root_ids"].sort(key=lambda root_id: original_order_map.get(root_id, float('inf')))
             
             logger.info(f"Loaded {len(self.app_state['data_map'])} items into data_map.")
@@ -746,144 +709,187 @@ class DataManager:
             logger.debug(traceback.format_exc())
             return False
     
-    def _build_flat_data_structure(self, raw_data: List[Dict]) -> bool:
+    def _records(self) -> List[Any]:
+        """raw_dataをレコードのリストとして返す（単一オブジェクトの場合は1件のリスト）"""
+        raw_data = self.app_state.get("raw_data")
+        if raw_data is None:
+            return []
+        return raw_data if isinstance(raw_data, list) else [raw_data]
+
+    def _is_linked_records(self, records: List[Any], id_key: Optional[str], children_key: Optional[str]) -> bool:
         """
-        IDベースの階層構造ではないデータを平坦な構造として構築する.
+        レコードをIDで一覧にし、子リストのIDで階層を作れるデータかどうかを返す
 
-        complex_nested_structure.jsonのような単一オブジェクトや非階層データ用。
-        flatten_json.pyの平坦化機能を使用して、深くネストされた構造を
-        検索可能な形式に変換する。
-
-        Args:
-            raw_data: 処理対象のraw_data
-
-        Returns:
-            構築が成功した場合はTrue
+        子が参照ではなく直接入っている場合や、IDの重複・欠落で表示できないレコードが出る場合はFalse。
         """
-        # 定数定義
-        DEFAULT_ID_KEY = "id"
-        DEFAULT_CHILDREN_KEY = "children"
-        LABEL_CANDIDATES = ["name", "title", "label", "description", "id"]
-
-        try:
-            logger.debug("Building flat structure for non-hierarchical data...")
-
-            # データマップとツリー構造をクリア
-            self.app_state["data_map"] = {}
-            self.app_state["children_map"] = {}
-            self.app_state["root_ids"] = []
-
-            # raw_dataがリストの場合、各アイテムを処理
-            # raw_dataが単一オブジェクトの場合、そのまま平坦化
-            if isinstance(raw_data, list) and len(raw_data) == 1:
-                # 単一オブジェクトのリストの場合、中身を取り出して平坦化
-                flattened_data, was_flattened = try_flatten_json(raw_data[0])
-            else:
-                # 複数アイテムまたは辞書の場合
-                flattened_data, was_flattened = try_flatten_json(raw_data)
-
-            if was_flattened and flattened_data:
-                logger.debug(f"Data was flattened: {len(flattened_data)} nodes extracted")
-
-                # 平坦化されたデータからdata_mapとchildren_mapを構築
-                all_child_ids: Set[str] = set()
-                auto_id_counter = 0  # 安定したカウンター
-
-                for item in flattened_data:
-                    if isinstance(item, dict):
-                        # IDを取得(既存のIDまたはパスベースのID)
-                        item_id = item.get(DEFAULT_ID_KEY) or item.get("_path")
-                        if not item_id:
-                            # 自動生成IDが衝突しないようにチェック
-                            while f"auto_{auto_id_counter}" in self.app_state["data_map"]:
-                                auto_id_counter += 1
-                            item_id = f"auto_{auto_id_counter}"
-                            auto_id_counter += 1
-                        item_id = str(item_id)
-
-                        # data_mapに追加
-                        self.app_state["data_map"][item_id] = item.copy()
-
-                        # children_mapの構築
-                        children = item.get(DEFAULT_CHILDREN_KEY)
-                        if isinstance(children, list):
-                            child_ids = [str(c_id) for c_id in children if c_id is not None]
-                            self.app_state["children_map"][item_id] = child_ids
-                            all_child_ids.update(child_ids)
-
-                # ルートノードの特定(子ノードとして参照されていないノード)
-                all_ids = set(self.app_state["data_map"].keys())
-                self.app_state["root_ids"] = list(all_ids - all_child_ids)
-
-                # ルートノードがない場合は最初のノードをルートとする
-                if not self.app_state["root_ids"] and self.app_state["data_map"]:
-                    first_id = next(iter(self.app_state["data_map"].keys()))
-                    self.app_state["root_ids"] = [first_id]
-
-                # キー設定を更新
-                self.app_state["id_key"] = DEFAULT_ID_KEY
-                self.app_state["children_key"] = DEFAULT_CHILDREN_KEY
-
-                # ラベルキーの推定
-                label_key = DEFAULT_ID_KEY  # デフォルト
-                if self.app_state["data_map"]:
-                    first_item = next(iter(self.app_state["data_map"].values()))
-                    for candidate in LABEL_CANDIDATES:
-                        if candidate in first_item:
-                            label_key = candidate
-                            break
-                self.app_state["label_key"] = label_key
-
-                # raw_dataを平坦化後のデータで更新
-                self.app_state["raw_data"] = flattened_data
-
-                logger.info(
-                    f"Flat structure built with flattening: "
-                    f"{len(self.app_state['data_map'])} items, "
-                    f"{len(self.app_state['root_ids'])} roots"
-                )
-            else:
-                # 平坦化されなかった場合は従来の方法でフォールバック
-                logger.debug("Data was not flattened, using fallback method")
-
-                for i, item in enumerate(raw_data):
-                    if isinstance(item, dict):
-                        # 仮想IDを生成(衝突チェック付き)
-                        virtual_id = f"item_{i}"
-                        while virtual_id in self.app_state["data_map"]:
-                            virtual_id = f"item_{i}_{uuid.uuid4().hex[:8]}"
-
-                        # data_mapに追加
-                        self.app_state["data_map"][virtual_id] = item.copy()
-
-                        # ルートノードとして扱う
-                        self.app_state["root_ids"].append(virtual_id)
-
-                        logger.debug(f"Added flat item: {virtual_id}")
-
-                # 仮想的なキー設定を更新
-                self.app_state["id_key"] = "virtual_id"
-                self.app_state["label_key"] = "virtual_id"
-                self.app_state["children_key"] = None
-
-                logger.info(f"Flat structure built (fallback): {len(self.app_state['data_map'])} items")
-
-            # 解析結果表示を更新
-            if self.app_state.get("analysis_results"):
-                self._update_analysis_result_display(self.app_state["analysis_results"])
-
-            self._set_loading_state(False)
+        if not id_key:
+            return False
+        rows = [record for record in records if isinstance(record, dict)]
+        children = [
+            child for row in rows if isinstance(row.get(children_key), list) for child in row[children_key]
+            if child is not None
+        ]
+        if any(isinstance(child, dict) for child in children):
+            return False
+        ids = {str(row[id_key]) for row in rows if row.get(id_key) not in (None, "")}
+        if len(ids) == len(records):
             return True
+        # 一部のレコードにIDがなくても、大半が参照でつながっていれば階層の表示を優先する
+        return len(ids) * 2 > len(records) and any(str(child) in ids for child in children)
 
-        except (KeyError, TypeError, ValueError):
-            logger.exception("Data structure error in flat structure building")
-            self._set_loading_state(False)
-            return False
-        except Exception:
-            logger.exception("Unexpected error building flat structure")
-            self._set_loading_state(False)
-            return False
-    
+    def _cut_cycles(self) -> None:
+        """
+        循環する参照を表示用のツリーから外し、たどれないノードをルートに加える
+
+        外すのは表示だけで、元データの参照は変えない。
+        """
+        children_map = self.app_state["children_map"]
+        root_ids = self.app_state["root_ids"]
+        done: Set[str] = set()
+
+        def visit(root_id: str) -> None:
+            path = {root_id}
+            stack = [(root_id, 0)]
+            while stack:
+                node_id, position = stack.pop()
+                children = children_map.get(node_id, [])
+                if position == len(children):
+                    path.discard(node_id)
+                    done.add(node_id)
+                elif children[position] in path:
+                    logger.warning(f"Circular reference is not displayed: {node_id} -> {children[position]}")
+                    del children[position]
+                    stack.append((node_id, position))
+                else:
+                    stack.append((node_id, position + 1))
+                    if children[position] not in done:
+                        path.add(children[position])
+                        stack.append((children[position], 0))
+
+        for root_id in root_ids:
+            visit(root_id)
+        for node_id in self.app_state["data_map"]:
+            if node_id not in done:
+                root_ids.append(node_id)
+                visit(node_id)
+
+    def _find_depth_key(self, field_details: List[Dict]) -> Optional[str]:
+        """
+        階層の深さを表す項目を探す
+
+        移動時に書き換えるため、"max_depth"のような別の意味の項目を選ばないよう、
+        "depth"以外の名前は、親子の値の差が必ず1になっている場合だけ採用する。
+        """
+        data_map = self.app_state["data_map"]
+        names = [field["name"] for field in field_details if "." not in field["name"] and field["name"].lower().endswith("depth")]
+        for name in sorted(names, key=lambda name: name.lower() != "depth"):
+            if name.lower() == "depth":
+                return name
+            pairs = [
+                (data_map[parent_id].get(name), data_map[child_id].get(name))
+                for parent_id, child_ids in self.app_state["children_map"].items()
+                for child_id in child_ids if child_id in data_map
+            ]
+            if pairs and all(isinstance(p, int) and isinstance(c, int) and c - p == 1 for p, c in pairs):
+                return name
+        return None
+
+    def _build_nested_view(self) -> None:
+        """
+        ID参照を持たない入れ子のJSONから、表示用のノードとツリーを構築する
+
+        入れ子になった各辞書を1つのノードとして扱い、検索できるようにする。
+        data_mapには元データの辞書そのものを入れ、raw_dataの構造は変えない。
+        """
+        data_map: Dict[str, Any] = {}
+        children_map: Dict[str, List[str]] = {}
+        root_ids: List[str] = []
+
+        def visit(value: Any, path: str, parent_id: Optional[str]) -> None:
+            if isinstance(value, dict):
+                # 元のIDが使えればノードIDにし、空や重複の場合はパスをIDにする
+                own_id = value.get("id")
+                node_id = str(own_id) if own_id and isinstance(own_id, (str, int)) else path
+                if node_id in data_map:
+                    node_id = path
+                while node_id in data_map:
+                    node_id += "_"
+
+                data_map[node_id] = value
+                if parent_id is None:
+                    root_ids.append(node_id)
+                else:
+                    children_map.setdefault(parent_id, []).append(node_id)
+                for key, child in value.items():
+                    if isinstance(child, (dict, list)):
+                        visit(child, f"{path}.{key}", node_id)
+            elif isinstance(value, list):
+                for index, child in enumerate(value):
+                    if isinstance(child, (dict, list)):
+                        visit(child, f"{path}[{index}]", parent_id)
+
+        raw_data = self.app_state["raw_data"]
+        if isinstance(raw_data, list):
+            for index, item in enumerate(raw_data):
+                visit(item, f"item_{index}", None)
+        else:
+            visit(raw_data, "root", None)
+
+        self.app_state["data_map"] = data_map
+        self.app_state["children_map"] = children_map
+        self.app_state["root_ids"] = root_ids
+
+        # ノードIDは表示用の値で、データの項目ではないことを示す
+        self.app_state["id_key"] = "virtual_id"
+        self.app_state["label_key"] = "virtual_id"
+        self.app_state["children_key"] = None
+
+        logger.info(f"Nested view built: {len(data_map)} nodes, {len(root_ids)} roots")
+
+    def is_nested_view(self) -> bool:
+        """入れ子のJSONとして表示しているかどうかを返す"""
+        return self._nested_view
+
+    def _find_container(self, target: Any) -> Optional[Tuple[Union[Dict, List], Union[str, int]]]:
+        """raw_dataの中からtargetを直接含む辞書またはリストと、そのキーを探す"""
+        stack = [self.app_state.get("raw_data")]
+        while stack:
+            container = stack.pop()
+            items = container.items() if isinstance(container, dict) else enumerate(container or [])
+            for key, value in items:
+                if value is target:
+                    return container, key
+                if isinstance(value, (dict, list)):
+                    stack.append(value)
+        return None
+
+    def refresh_view(self) -> None:
+        """
+        入れ子表示のノードとツリーを、変更後のraw_dataに合わせて作り直す
+
+        ノードIDは位置や元のIDから決まるため、選択中のノードは同じデータを指すように選び直す。
+        画面のツリーは古いIDのままなので、呼び出し側で描き直す。
+        """
+        if not self._nested_view:
+            return
+
+        selected_id = self.app_state.get("selected_node_id")
+        selected = self.app_state["data_map"].get(selected_id)
+        self._build_nested_view()
+
+        if selected is not None:
+            data_map = self.app_state["data_map"]
+            new_id = next((node_id for node_id, node in data_map.items() if node is selected), None)
+            if new_id is None and self._find_container(selected) is not None:
+                # リストなど、ノードとして登録されない内部要素を選択している場合
+                data_map[selected_id] = selected
+                new_id = selected_id
+            self.app_state["selected_node_id"] = new_id
+
+        search_manager = self.app_state.get("search_manager")
+        if search_manager:
+            search_manager.update_search_index()
+
     def update_data(self, key_path: str, new_value: Any) -> bool:
         """
         指定されたキーパスのデータを更新する
@@ -905,16 +911,15 @@ class DataManager:
                 logger.error(f"Error updating data_map: Node data not found for ID {self.app_state['selected_node_id']}")
                 return False
 
-            keys = self.key_path_regex.split(key_path)
-            keys = [k for k in keys if k is not None and k != '']
+            keys = self._parse_path(node_data_map, key_path)
 
             target_map = node_data_map
             original_value_map = None
 
             # ターゲットマップへの参照を取得
             for i, key in enumerate(keys[:-1]):
-                if key.isdigit():
-                    idx = int(key)
+                if isinstance(key, int):
+                    idx = key
                     if isinstance(target_map, list) and 0 <= idx < len(target_map):
                         target_map = target_map[idx]
                     else:
@@ -937,8 +942,8 @@ class DataManager:
 
             # 元の値と型を取得
             try:
-                if last_key.isdigit():
-                    idx = int(last_key)
+                if isinstance(last_key, int):
+                    idx = last_key
                     if isinstance(target_map, list) and 0 <= idx < len(target_map):
                         original_value_map = target_map[idx]
                         original_type = type(original_value_map)
@@ -1000,8 +1005,8 @@ class DataManager:
                 return False
 
             # 値の更新
-            if last_key.isdigit():
-                idx = int(last_key)
+            if isinstance(last_key, int):
+                idx = last_key
                 target_map[idx] = converted_value
             elif isinstance(target_map, dict):
                 target_map[last_key] = converted_value
@@ -1009,56 +1014,8 @@ class DataManager:
                 logger.error(f"Error updating data_map: Cannot set final key {last_key} in non-dict object at path {key_path}")
                 return False
 
-            # raw_dataの更新処理
-            id_key = self.app_state.get("id_key")
-            target_raw_obj = None
-
-            if id_key and self.app_state["selected_node_id"] is not None:
-                selected_id_value_str = self.app_state["selected_node_id"]
-                for item in self.app_state["raw_data"]:
-                    if isinstance(item, dict) and id_key in item and str(item[id_key]) == selected_id_value_str:
-                        target_raw_obj = item
-                        break
-            else:
-                logger.error(f"Error finding object in raw_data: ID key ('{id_key}') not available or no node selected ('{self.app_state['selected_node_id']}')")
-
-            if target_raw_obj is not None:
-                target_raw = target_raw_obj
-                for i, key in enumerate(keys[:-1]):
-                    if key.isdigit():
-                        idx = int(key)
-                        if isinstance(target_raw, list) and 0 <= idx < len(target_raw):
-                            target_raw = target_raw[idx]
-                        else:
-                            logger.error(f"Error updating raw_data: Invalid list index {key} in path {key_path}")
-                            return False
-                    elif isinstance(target_raw, dict):
-                        if key in target_raw:
-                            target_raw = target_raw[key]
-                        else:
-                            logger.error(f"Error updating raw_data: Key {key} not found in path {key_path}")
-                            return False
-                    else:
-                        print(f"[ERROR] Error updating raw_data: Cannot access key {key} in non-dict/list object at path {key_path}")
-                        return False
-
-                if last_key.isdigit():
-                    idx = int(last_key)
-                    if isinstance(target_raw, list) and 0 <= idx < len(target_raw):
-                        target_raw[idx] = converted_value
-                    else:
-                        print(f"[ERROR] Error updating raw_data: Invalid list index {last_key} in path {key_path}")
-                        return False
-                elif isinstance(target_raw, dict):
-                    target_raw[last_key] = converted_value
-                else:
-                    print(f"[ERROR] Error updating raw_data: Cannot set final key {last_key} in non-dict/list object at path {key_path}")
-                    return False
-                
-                return True
-            else:
-                print(f"[ERROR] Error updating raw_data: Could not find corresponding object in raw_data for node ID {self.app_state['selected_node_id']}")
-                return False
+            # data_mapは元データを参照しているため、raw_dataにも反映される
+            return True
 
         except Exception as e:
             import traceback
@@ -1136,15 +1093,8 @@ class DataManager:
                         
                     parent_data[children_key].append(child_id_to_add)
                     
-                    # raw_dataの親も更新
-                    parent_raw = next((item for item in self.app_state["raw_data"] if isinstance(item, dict) and 
-                                  str(item.get(id_key)) == parent_id), None)
-                    if parent_raw:
-                        if children_key not in parent_raw:
-                            parent_raw[children_key] = []
-                        parent_raw[children_key].append(child_id_to_add)
-                    else:
-                        print(f"[WARNING] Warning: Parent node {parent_id} not found in raw_data.")
+            # 単一オブジェクトのデータは、2件目を持てるようにリストにする
+            self.app_state["raw_data"] = self._records()
             
             # データをdata_mapとraw_dataに追加するが、raw_dataへの追加位置を工夫する
             self.app_state["data_map"][new_node_id] = node_data
@@ -1286,6 +1236,124 @@ class DataManager:
             print(traceback.format_exc())
             return False
     
+    def add_root_record(self, record: Dict[str, Any]) -> str:
+        """
+        最上位にレコードを1件追加し、そのノードIDを返す
+
+        単一オブジェクトのデータに追加した場合は、2件目を持てるようにリストになる。
+        """
+        self.app_state["raw_data"] = self._records()
+        self.app_state["raw_data"].append(record)
+
+        if self._nested_view:
+            self.refresh_view()
+            return next(node_id for node_id, node in self.app_state["data_map"].items() if node is record)
+
+        node_id = str(record[self.app_state["id_key"]])
+        self.app_state["data_map"][node_id] = record
+        self.app_state["root_ids"].append(node_id)
+        return node_id
+
+    def rename_nodes(self, new_ids: Dict[str, Any]) -> bool:
+        """
+        ノードのIDをまとめて変更し、ID項目・ツリー・親の子リスト内の参照を揃える
+
+        Args:
+            new_ids: 変更前のノードIDをキー、変更後のIDを値とする辞書
+
+        Returns:
+            変更した場合はTrue。対象がない、またはIDが重複する場合は何も変えずにFalse
+        """
+        data_map = self.app_state["data_map"]
+        targets = [str(new_id) for new_id in new_ids.values()]
+        if (
+            any(old_id not in data_map for old_id in new_ids)
+            or len(set(targets)) != len(targets)
+            or any(target in data_map and target not in new_ids for target in targets)
+        ):
+            return False
+
+        def like(current: Any, new_id: Any) -> Any:
+            """元の値の型に合わせたIDを返す"""
+            if isinstance(current, str):
+                return str(new_id)
+            if isinstance(current, int):
+                try:
+                    return int(new_id)
+                except (ValueError, TypeError):
+                    pass
+            return new_id
+
+        id_key = self.app_state.get("id_key")
+        for old_id, new_id in new_ids.items():
+            node = data_map[old_id]
+            if isinstance(node, dict) and id_key in node:
+                node[id_key] = like(node[id_key], new_id)
+
+        children_key = self.app_state.get("children_key")
+        for parent_id in self.app_state["children_map"]:
+            links = data_map.get(parent_id, {}).get(children_key)
+            if isinstance(links, list):
+                links[:] = [like(link, new_ids[str(link)]) if str(link) in new_ids else link for link in links]
+
+        def renamed(node_id: str) -> str:
+            return str(new_ids.get(node_id, node_id))
+
+        self.app_state["data_map"] = {renamed(node_id): node for node_id, node in data_map.items()}
+        self.app_state["children_map"] = {
+            renamed(parent_id): [renamed(child_id) for child_id in child_ids]
+            for parent_id, child_ids in self.app_state["children_map"].items()
+        }
+        self.app_state["root_ids"] = [renamed(node_id) for node_id in self.app_state["root_ids"]]
+        if self.app_state.get("selected_node_id") in new_ids:
+            self.app_state["selected_node_id"] = renamed(self.app_state["selected_node_id"])
+        return True
+
+    def move_nested_node(self, node_id: str, target_type: str, target_id: str) -> bool:
+        """
+        入れ子表示のノードを、元データの中で別のリストへ移動する
+
+        Args:
+            node_id: 移動するノードのID
+            target_type: "sibling"なら対象の直前へ、"parent"なら対象の子リストの末尾へ移動する
+            target_id: 対象ノードのID
+
+        Returns:
+            移動した場合はTrue。元データの構造上、移動先を決められない場合は何も変えずにFalse
+        """
+        data_map = self.app_state["data_map"]
+        node, target = data_map.get(node_id), data_map.get(target_id)
+        source = self._find_container(node)
+        # 辞書の値は、リストへ移すとキー名が失われるため動かさない
+        if target is None or source is None or not isinstance(source[0], list):
+            return False
+        source_list = source[0]
+
+        if target_type == "sibling":
+            destination = self._find_container(target)
+            if destination is None or not isinstance(destination[0], list):
+                return False
+            target_list = destination[0]
+        else:
+            # 移動元と同じ名前のリストへ入れる
+            holder = self._find_container(source_list)
+            if holder is None or not isinstance(holder[0], dict):
+                return False
+            target_list = target.get(holder[1], [])
+            if not isinstance(target_list, list) or not all(isinstance(item, dict) for item in target_list):
+                return False
+            target[holder[1]] = target_list
+
+        del source_list[source[1]]
+        if target_type == "sibling":
+            position = next(index for index, item in enumerate(target_list) if item is target)
+            target_list.insert(position, node)
+        else:
+            target_list.append(node)
+
+        self.refresh_view()
+        return True
+
     def delete_node(self, node_id: str) -> bool:
         """
         指定されたノードIDとその子孫を削除する
@@ -1322,19 +1390,31 @@ class DataManager:
         print(f"  Nodes to delete (including descendants): {nodes_to_delete}")
 
         # 削除実行
-        deleted_count = 0
-        new_raw_data = []
-        original_raw_data_count = len(self.app_state.get("raw_data", []))
-
         # 1. raw_data から削除
-        for item in self.app_state.get("raw_data", []):
-            item_id_str = str(item.get(id_key)) if isinstance(item, dict) else None
-            if item_id_str not in nodes_to_delete:
-                new_raw_data.append(item)
-            else:
-                deleted_count += 1
-        self.app_state["raw_data"] = new_raw_data
-        print(f"  raw_data count: {original_raw_data_count} -> {len(self.app_state['raw_data'])}")
+        data_map = self.app_state["data_map"]
+        deleted_nodes = {id(data_map[del_id]) for del_id in nodes_to_delete if del_id in data_map}
+        if self.app_state.get("raw_data") is data_map[node_id]:
+            self.app_state["raw_data"] = {}
+        elif not self._nested_view and any(item is data_map[node_id] for item in self._records()):
+            self.app_state["raw_data"] = [item for item in self._records() if id(item) not in deleted_nodes]
+            # 親の子リストに残る参照も削除
+            children_key = self.app_state.get("children_key")
+            for parent_id, child_ids in self.app_state["children_map"].items():
+                links = data_map.get(parent_id, {}).get(children_key)
+                if isinstance(links, list) and nodes_to_delete.intersection(child_ids):
+                    links[:] = [link for link in links if str(link) not in nodes_to_delete]
+        else:
+            # レコードの内部にある要素は、含んでいる辞書やリストから取り除く
+            location = self._find_container(data_map[node_id])
+            if location:
+                container, key = location
+                del container[key]
+            # ツリー表示時に追加された、さらに内側の要素も外す
+            inner = (f"{node_id}.", f"{node_id}[")
+            tree_ids = set(self.app_state["root_ids"]).union(*self.app_state["children_map"].values())
+            self.app_state["data_map"] = {
+                key: node for key, node in data_map.items() if key in tree_ids or not key.startswith(inner)
+            }
 
         # 2. data_map から削除
         for del_id in nodes_to_delete:
@@ -1361,6 +1441,7 @@ class DataManager:
             self.app_state["edit_buffer"].clear()
         self.app_state["is_dirty"] = False
         self.app_state["delete_confirm_mode"] = False # 削除確認モードも解除
+        self.refresh_view()
         
         # ノード削除後のフラグを設定（重要）
         self.app_state["node_deleted_since_last_save"] = True
@@ -1414,46 +1495,32 @@ class DataManager:
     
     def reorder_raw_data(self):
         """
-        子関係に基づいてraw_dataの順序を再構成する
+        ノードの移動後に、raw_dataの順序をツリーの表示順に合わせる
+
+        ツリーに現れないレコード（IDがない、IDが重複しているなど）は、直前のレコードに付けて残す。
         """
-        # drag_drop_helpersにある関数を使用（今後他のマネージャーに移行される予定）
-        try:
-            # まずドラッグドロップマネージャーが利用可能か確認
-            drag_drop_manager = self.app_state.get("drag_drop_manager")
-            if drag_drop_manager and hasattr(drag_drop_manager, "get_ordered_node_ids"):
-                # ドラッグドロップマネージャーのメソッドを使用
-                ordered_nodes = drag_drop_manager.get_ordered_node_ids(self.app_state["root_ids"])
-            else:
-                # フォールバック：基本的な順序で処理
-                ordered_nodes = self.app_state["root_ids"].copy()
-        except ImportError:
-            # フォールバックとして root_ids から順に処理
-            ordered_nodes = []
-            queue = self.app_state["root_ids"].copy()
-            while queue:
-                node_id = queue.pop(0)
-                ordered_nodes.append(node_id)
-                if node_id in self.app_state.get("children_map", {}):
-                    queue.extend(self.app_state["children_map"][node_id])
-        
-        logger.debug(f"Reordering raw_data based on tree structure. Ordered nodes: {ordered_nodes[:5]}...")
-        
-        # 新しい順序の配列を構築
-        new_raw_data = []
-        id_key = self.app_state.get("id_key")
-        
-        # ID順にraw_dataから対応するオブジェクトを検索して新しい配列に追加
-        if id_key:
-            for node_id in ordered_nodes:
-                for item in self.app_state["raw_data"]:
-                    if isinstance(item, dict) and str(item.get(id_key)) == node_id:
-                        new_raw_data.append(item)
-                        break
-        
-        # 新しい順序のリストでraw_dataを置き換え
-        if len(new_raw_data) > 0:
-            self.app_state["raw_data"] = new_raw_data
-    
+        drag_drop_manager = self.app_state.get("drag_drop_manager")
+        raw_data = self.app_state.get("raw_data")
+        if self._nested_view or not drag_drop_manager or not isinstance(raw_data, list):
+            return
+
+        order = drag_drop_manager.get_ordered_node_ids(self.app_state["root_ids"])
+        node_ids = {id(self.app_state["data_map"][node_id]): node_id for node_id in order if node_id in self.app_state["data_map"]}
+
+        leading: List[Any] = []
+        groups: Dict[str, List[Any]] = {}
+        current = leading
+        for item in raw_data:
+            node_id = node_ids.get(id(item))
+            if node_id is not None:
+                current = groups[node_id] = []
+            current.append(item)
+
+        # 複数の親から参照されるノードも1回だけ出力する
+        self.app_state["raw_data"] = leading + [
+            item for node_id in dict.fromkeys(order) for item in groups.get(node_id, [])
+        ]
+
     def prepare_empty_arrays(self, data, analysis_results):
         """
         空のlist[dict]配列に初期テンプレートを追加する
@@ -1645,47 +1712,63 @@ class DataManager:
         Returns:
             取得した値、または参照情報を含む辞書
         """
-        keys = self.key_path_regex.split(key_path)
-        keys = [k for k in keys if k is not None and k != '']
-        
         current_obj = data_obj
         parent_obj = None
         last_key = None
 
-        for i, key in enumerate(keys):
+        for key in self._parse_path(data_obj, key_path):
             parent_obj = current_obj
             last_key = key
-            is_last_key = (i == len(keys) - 1)
+            if isinstance(key, int):
+                if not isinstance(current_obj, list) or key >= len(current_obj):
+                    raise IndexError(f"List index {key} out of range or not a list in '{key_path}'")
+            elif not isinstance(current_obj, dict):
+                raise TypeError(f"Cannot access key '{key}' in non-dict object ({type(current_obj).__name__}) in '{key_path}'")
+            elif key not in current_obj:
+                raise KeyError(f"Key '{key}' not found in '{key_path}'")
+            current_obj = current_obj[key]
 
-            if key.isdigit():
-                idx = int(key)
-                if isinstance(current_obj, list) and 0 <= idx < len(current_obj):
-                    if is_last_key and return_reference:
-                        return {'parent': parent_obj, 'key': idx, 'value': current_obj[idx]}
-                    current_obj = current_obj[idx]
-                else:
-                    raise IndexError(f"List index {idx} out of range or not a list at path segment '{key}' in '{key_path}'")
-            elif isinstance(current_obj, dict):
-                if key in current_obj:
-                    if is_last_key and return_reference:
-                        return {'parent': parent_obj, 'key': key, 'value': current_obj[key]}
-                    current_obj = current_obj[key]
-                else:
-                    raise KeyError(f"Key '{key}' not found in dict at path segment '{key}' in '{key_path}'")
-            else:
-                raise TypeError(f"Cannot access key/index '{key}' in non-dict/list object ({type(current_obj).__name__}) at path segment '{key}' in '{key_path}'")
-
-        # キーパスの処理が完了した場合
         if return_reference:
-             # ループ内で最後のキーの場合は参照情報を返す
-             if last_key is not None:
-                  key_or_index = int(last_key) if last_key.isdigit() else last_key
-                  return {'parent': parent_obj, 'key': key_or_index, 'value': current_obj}
-             else: # 空のパスの場合はオブジェクト自体を返す
-                  return {'parent': None, 'key': None, 'value': data_obj}
-        else:
-            return current_obj
-    
+            return {'parent': parent_obj, 'key': last_key, 'value': current_obj}
+        return current_obj
+
+    def _parse_path(self, data_obj: Union[Dict, List], key_path: str) -> List[Union[str, int]]:
+        """
+        キーパスを、辞書のキー（str）とリストの番号（int）の並びに分解する
+
+        "2024"や"a.b"のように、キー自体が数字だけの場合や区切り文字を含む場合があるため、
+        実際のデータに一致するキーがあればそれを優先する。
+        """
+        parsed: List[Union[str, int]] = []
+        current = data_obj
+        rest = f".{key_path}"
+        while rest:
+            index = re.match(r'\[(\d+)\]', rest)
+            if index:
+                key: Union[str, int] = int(index[1])
+                rest = rest[index.end():]
+            else:
+                rest = rest.removeprefix('.')
+                known = [
+                    k for k in current
+                    if isinstance(k, str) and rest.startswith(k) and rest[len(k):][:1] in ('', '.', '[')
+                ] if isinstance(current, dict) else []
+                key = max(known, key=len) if known else re.split(r'\.|\[\d+\]', rest, maxsplit=1)[0]
+                rest = rest[len(key):]
+                if not known and not key:
+                    continue
+                if isinstance(current, list) and key.isdigit():
+                    key = int(key)
+
+            parsed.append(key)
+            if isinstance(current, dict):
+                current = current.get(key)
+            elif isinstance(current, list) and isinstance(key, int) and key < len(current):
+                current = current[key]
+            else:
+                current = None
+        return parsed
+
     def set_value_by_path(self, data_obj: Union[Dict, List], key_path: str, value: Any) -> bool:
         """
         キーパスを使用してデータオブジェクト内の値を設定する
@@ -1699,140 +1782,35 @@ class DataManager:
             設定が成功した場合はTrue、失敗した場合はFalse
         """
         try:
-            keys = self.key_path_regex.split(key_path)
-            keys = [k for k in keys if k is not None and k != '']
-
+            keys = self._parse_path(data_obj, key_path)
             current_obj = data_obj
-            for i, key in enumerate(keys[:-1]): # 最後から2番目のキーまでイテレーション
-                is_next_key_index = i+1 < len(keys) and keys[i+1].isdigit()
+            for i, key in enumerate(keys):
+                is_last = i == len(keys) - 1
+                # 途中の階層がない場合に作る入れ物（次がリストの番号ならリスト）
+                new_container = [] if not is_last and isinstance(keys[i + 1], int) else {}
 
-                if key.isdigit():
-                    idx = int(key)
-                    if isinstance(current_obj, list):
-                        # 配列のサイズを拡張する必要がある場合
-                        while len(current_obj) <= idx:
-                            current_obj.append([] if is_next_key_index else {})
-                        
-                        current_obj = current_obj[idx]
-                    else:
-                        # 配列でない場合は自動的に配列に変換
-                        if isinstance(current_obj, dict) and (key in current_obj or not current_obj):
-                            # 既存のキーを保存するか、空の辞書の場合は単に上書き
-                            new_list = []
-                            while len(new_list) <= idx:
-                                new_list.append([] if is_next_key_index else {})
-                            
-                            if key in current_obj:
-                                parent = self.get_parent_from_path(data_obj, key_path[:key_path.find(f"[{key}]")])
-                                if parent is not None:
-                                    parent[self.get_last_key_from_path(key_path[:key_path.find(f"[{key}]")])] = new_list
-                            else:
-                                # キーが存在しないか空の辞書の場合は直接新しいリストを設定
-                                current_obj = new_list
-                            
-                            current_obj = new_list[idx]
-                        else:
-                            raise IndexError(f"List index {idx} out of range or not a list at path segment '{key}' in '{key_path}'")
-                elif isinstance(current_obj, dict):
-                    if key not in current_obj or current_obj[key] is None:
-                        # 中間層の配列または辞書を作成
-                        current_obj[key] = [] if is_next_key_index else {}
-                    current_obj = current_obj[key]
-                else:
-                    raise TypeError(f"Cannot access key/index '{key}' in non-dict/list object ({type(current_obj).__name__}) at path segment '{key}' in '{key_path}'")
+                if isinstance(key, int):
+                    if not isinstance(current_obj, list):
+                        raise TypeError(f"Cannot access index {key} in non-list object ({type(current_obj).__name__}) in '{key_path}'")
+                    while len(current_obj) <= key:
+                        current_obj.append(None if is_last else type(new_container)())
+                elif not isinstance(current_obj, dict):
+                    raise TypeError(f"Cannot access key '{key}' in non-dict object ({type(current_obj).__name__}) in '{key_path}'")
 
-            # 最終値を設定
-            last_key = keys[-1]
-            if last_key.isdigit():
-                idx = int(last_key)
-                if isinstance(current_obj, list):
-                    # 配列のサイズを拡張する必要がある場合
-                    while len(current_obj) <= idx:
-                        current_obj.append(None)
-                    current_obj[idx] = value
-                else:
-                    # 配列でない場合は自動的に配列に変換
-                    if isinstance(current_obj, dict):
-                        new_list = []
-                        while len(new_list) <= idx:
-                            new_list.append(None)
-                        new_list[idx] = value
-                        
-                        # 親オブジェクトを取得して新しいリストを設定
-                        parent_path = key_path[:key_path.rfind('.') if '.' in key_path else 0]
-                        if parent_path:
-                            parent = self.get_parent_from_path(data_obj, parent_path)
-                            if parent is not None:
-                                parent_key = self.get_last_key_from_path(parent_path)
-                                if isinstance(parent, dict):
-                                    parent[parent_key] = new_list
-                                elif isinstance(parent, list) and parent_key.isdigit():
-                                    parent[int(parent_key)] = new_list
-                        else:
-                            # ルートオブジェクトの場合
-                            for k in list(current_obj.keys()):
-                                del current_obj[k]
-                            # データを新しいリストで更新
-                            if isinstance(data_obj, dict) and len(keys) == 1:
-                                data_obj[last_key] = new_list
-                        
-                        # current_objを更新
-                        current_obj = new_list
-                    else:
-                        raise TypeError(f"Cannot set list index '{idx}' in non-list object ({type(current_obj).__name__}) at final path segment in '{key_path}'")
-            elif isinstance(current_obj, dict):
-                current_obj[last_key] = value
-            else:
-                raise TypeError(f"Cannot set key '{last_key}' in non-dict object ({type(current_obj).__name__}) at final path segment in '{key_path}'")
-                
+                if is_last:
+                    current_obj[key] = value
+                    break
+                child = current_obj[key] if isinstance(key, int) else current_obj.get(key)
+                if child is None or (new_container == [] and child == {}):
+                    child = current_obj[key] = new_container
+                current_obj = child
+
             return True
         except Exception as e:
             logger.error(f"Error setting value at path '{key_path}': {e}")
             import traceback
             logger.debug(traceback.format_exc())
             return False
-    
-    def get_parent_from_path(self, data_obj: Union[Dict, List], path: str):
-        """
-        パスの親要素を取得するヘルパー関数
-        
-        Args:
-            data_obj: データオブジェクト
-            path: キーパス
-            
-        Returns:
-            親オブジェクト、または取得できない場合はNone
-        """
-        if not path:
-            return None
-        
-        try:
-            result = self.get_value_by_path(data_obj, path, return_reference=True)
-            return result.get('parent')
-        except Exception:
-            return None
-    
-    def get_last_key_from_path(self, path: str):
-        """
-        パスから最後のキーまたはインデックスを抽出するヘルパー関数
-        
-        Args:
-            path: キーパス
-            
-        Returns:
-            最後のキーまたはインデックス、取得できない場合はNone
-        """
-        if not path:
-            return None
-        
-        keys = self.key_path_regex.split(path)
-        keys = [k for k in keys if k is not None and k != '']
-        
-        if not keys:
-            return None
-        
-        last_key = keys[-1]
-        return int(last_key) if last_key.isdigit() else last_key
     
     def convert_value_based_on_type(self, value_str: Any, type_hint: Optional[str], key_path: str) -> Any:
         """
@@ -1878,10 +1856,10 @@ class DataManager:
         try:
             if target_type == int:
                 if not value_str_stripped: return None
-                return int(float(value_str_stripped))  # 小数部を含む入力を許可
+                return self._parse_number(value_str_stripped)
             elif target_type == float:
                 if not value_str_stripped: return None
-                return float(value_str_stripped)
+                return float(self._parse_number(value_str_stripped))
             elif target_type == bool:
                 if isinstance(value_str, bool): return value_str
                 return value_str_stripped.lower() in ('true', '1', 'yes', 'on')
@@ -1901,8 +1879,9 @@ class DataManager:
                 if value_str_stripped.lower() in ('true', 'false'):
                     return value_str_stripped.lower() == 'true'
                 # 整数の判定
-                if value_str_stripped.isdigit() or (value_str_stripped.startswith('-') and value_str_stripped[1:].isdigit()):
-                    return int(value_str_stripped)
+                if re.fullmatch(r'-?\d+', value_str_stripped):
+                    # 電話番号や郵便番号など、先頭の0に意味がある値は文字列のまま残す
+                    return value_str if re.match(r'-?0\d', value_str_stripped) else int(value_str_stripped)
                 # 浮動小数点数の判定
                 if value_str_stripped.replace('.', '', 1).replace('-', '', 1).isdigit() and value_str_stripped.count('.') <= 1:
                      try:
@@ -1920,10 +1899,26 @@ class DataManager:
                 # それ以外は文字列として返す
                 return value_str
 
-        except (ValueError, TypeError) as e:
+        except (ValueError, TypeError, OverflowError) as e:
             logger.warning(f"Conversion error for '{value_str}' to {target_type}: {e}. Returning as string.")
             return value_str  # 変換エラー時は元の文字列を返す
     
+    @staticmethod
+    def _parse_number(text: str) -> Union[int, float]:
+        """
+        数値の入力を、桁を落とさずに変換する（整数なら整数、小数を含めば小数）
+
+        Raises:
+            ValueError: 数値として読めない場合や、JSONで表せない値（nanやinf）の場合
+        """
+        try:
+            return int(text)
+        except ValueError:
+            number = float(text)
+        if not math.isfinite(number):
+            raise ValueError(f"Not a finite number: {text}")
+        return int(number) if number.is_integer() else number
+
     def get_default_value_for_list_item(self, target_list: List) -> Any:
         """
         リストに追加する新しいアイテムのデフォルト値を決定する
@@ -1940,7 +1935,7 @@ class DataManager:
         # 既存アイテムの型をチェック
         has_dict = any(isinstance(item, dict) for item in target_list)
         has_list = any(isinstance(item, list) for item in target_list)
-        has_int = any(isinstance(item, int) for item in target_list)
+        has_int = any(isinstance(item, int) and not isinstance(item, bool) for item in target_list)
         has_float = any(isinstance(item, float) for item in target_list)
         has_bool = any(isinstance(item, bool) for item in target_list)
         has_str = any(isinstance(item, str) for item in target_list)
